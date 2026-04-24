@@ -5,7 +5,7 @@ const fs = require('fs');
 const { execSync } = require('child_process');
 
 // ── Auto-actualización desde GitHub ──────────────────────────────
-const GITHUB_RAW  = 'https://raw.githubusercontent.com/alanvergara/eduquest/main';
+const GITHUB_RAW  = 'https://raw.githubusercontent.com/SkullKazma/eduquest/main';
 const VERSION_FILE = path.join(__dirname, '.app-version');
 
 function updateUrl(filePath) {
