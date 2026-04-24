@@ -4,17 +4,12 @@ const https = require('https');
 const fs = require('fs');
 const { execSync } = require('child_process');
 
-// ── Auto-actualización desde Firebase Storage ────────────────────
-const STORAGE_BUCKET  = 'proyecto-de-estudio-44ac5.firebasestorage.app';
-const UPDATES_FOLDER  = 'updates';
-const VERSION_FILE    = path.join(__dirname, '.app-version');
+// ── Auto-actualización desde GitHub ──────────────────────────────
+const GITHUB_RAW  = 'https://raw.githubusercontent.com/alanvergara/eduquest/main';
+const VERSION_FILE = path.join(__dirname, '.app-version');
 
-function storageUrl(filePath) {
-  return (
-    'https://firebasestorage.googleapis.com/v0/b/' + STORAGE_BUCKET +
-    '/o/' + encodeURIComponent(UPDATES_FOLDER + '/' + filePath) +
-    '?alt=media'
-  );
+function updateUrl(filePath) {
+  return GITHUB_RAW + '/' + filePath;
 }
 
 function fetchText(url) {
@@ -60,7 +55,7 @@ function downloadFile(url, dest) {
 // Devuelve true si se descargaron archivos nuevos (el llamador recarga la ventana)
 async function checkForUpdates() {
   try {
-    const manifestText = await fetchText(storageUrl('manifest.json'));
+    const manifestText = await fetchText(updateUrl('manifest.json'));
     const manifest = JSON.parse(manifestText);
     const remoteVer = (manifest.version || '').trim();
 
@@ -73,7 +68,7 @@ async function checkForUpdates() {
     let ok = 0;
     for (const f of files) {
       try {
-        await downloadFile(storageUrl(f), path.join(__dirname, f));
+        await downloadFile(updateUrl(f), path.join(__dirname, f));
         console.log('[Update] ✓', f);
         ok++;
       } catch (e) {
