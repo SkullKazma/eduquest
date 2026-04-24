@@ -1,0 +1,861 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Panel del Profesor — EduQuest</title>
+
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/10.11.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.11.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.11.0/firebase-auth-compat.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg:       #0f172a;
+      --surface:  #1e293b;
+      --surface2: #0f172a;
+      --border:   #334155;
+      --text:     #f1f5f9;
+      --muted:    #94a3b8;
+      --faint:    #475569;
+      --blue:     #3b82f6;
+      --blue-l:   #60a5fa;
+      --green:    #10b981;
+      --yellow:   #fbbf24;
+      --red:      #ef4444;
+      --purple:   #a855f7;
+      --radius:   10px;
+    }
+    body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; font-size: 15px; min-height: 100vh; }
+
+    /* ── LOGIN ── */
+    #login-screen {
+      display: flex; align-items: center; justify-content: center;
+      min-height: 100vh; padding: 24px;
+    }
+    .login-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 48px 40px; max-width: 400px; width: 100%;
+      text-align: center;
+    }
+    .login-card h1 { font-size: 1.6rem; margin-bottom: 6px; }
+    .login-card p  { color: var(--muted); font-size: 0.9rem; margin-bottom: 32px; }
+    .login-card .logo { font-size: 3rem; margin-bottom: 20px; }
+
+    /* ── MAIN ── */
+    #app { display: none; }
+    header {
+      background: #080f1d; border-bottom: 1px solid var(--border);
+      padding: 14px 28px; display: flex; justify-content: space-between;
+      align-items: center; flex-wrap: wrap; gap: 12px; position: sticky; top: 0; z-index: 100;
+    }
+    header h1 { font-size: 1.2rem; color: var(--blue-l); }
+    header .meta { font-size: 0.8rem; color: var(--muted); }
+
+    main { max-width: 1200px; margin: 0 auto; padding: 28px 20px; }
+
+    /* ── STAT CARDS ── */
+    .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr)); gap: 12px; margin-bottom: 32px; }
+    .stat-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px 20px;
+    }
+    .stat-card .icon { font-size: 1.4rem; margin-bottom: 8px; }
+    .stat-card .val  { font-size: 1.7rem; font-weight: 700; }
+    .stat-card .lbl  { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+
+    /* ── SECTION TITLE ── */
+    .section-title {
+      font-size: 0.75rem; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.08em; color: var(--muted); margin-bottom: 16px;
+    }
+
+    /* ── PENDING REDEMPTIONS ── */
+    #pending-section { margin-bottom: 36px; }
+    .redemption-card {
+      background: var(--surface); border: 1px solid #854d0e;
+      border-radius: var(--radius); padding: 18px 20px;
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .redemption-card .rew-icon { font-size: 2rem; flex-shrink: 0; }
+    .redemption-card .rew-info { flex: 1; min-width: 160px; }
+    .redemption-card .rew-name { font-weight: 600; font-size: 1rem; }
+    .redemption-card .rew-meta { font-size: 0.82rem; color: var(--muted); margin-top: 3px; }
+    .badge-pending { background: #451a03; color: #fcd34d; font-size: 0.72rem; padding: 3px 10px; border-radius: 20px; font-weight: 600; }
+    .btn { padding: 9px 20px; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.88rem; transition: opacity .2s; }
+    .btn:hover { opacity: .85; }
+    .btn-approve { background: var(--green); color: #fff; }
+    .btn-reject  { background: #1e293b; color: var(--red); border: 1px solid var(--red); }
+    .btn-login   { background: var(--blue); color: #fff; padding: 13px 28px; font-size: 1rem; border-radius: 10px; border: none; cursor: pointer; font-weight: 600; width: 100%; }
+    .btn-login:hover { background: var(--blue-l); }
+    .btn-sm { padding: 6px 14px; font-size: 0.8rem; }
+
+    /* ── STUDENTS GRID ── */
+    .students-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px,1fr)); gap: 16px; }
+    .student-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px; cursor: pointer;
+      transition: border-color .2s, transform .15s;
+    }
+    .student-card:hover { border-color: var(--blue); transform: translateY(-2px); }
+    .student-card .top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
+    .student-card .name { font-size: 1.05rem; font-weight: 600; }
+    .student-card .since { font-size: 0.75rem; color: var(--faint); margin-top: 3px; }
+    .lvl-badge {
+      background: linear-gradient(135deg,#7c3aed,#a855f7);
+      color: #fff; font-size: 0.8rem; font-weight: 700;
+      padding: 4px 12px; border-radius: 20px;
+    }
+    .metrics-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .metric-pill {
+      background: var(--surface2); border-radius: 8px;
+      padding: 6px 12px; font-size: 0.82rem;
+      display: flex; align-items: center; gap: 5px;
+    }
+    /* XP bar */
+    .xp-bar-wrap { margin-top: 4px; }
+    .xp-bar-label { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); margin-bottom: 5px; }
+    .xp-bar-bg { background: var(--surface2); border-radius: 4px; height: 8px; overflow: hidden; }
+    .xp-bar-fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg,#7c3aed,#a855f7); transition: width .6s ease; }
+
+    /* ── MODAL ── */
+    #modal-overlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(0,0,0,.7); z-index: 200;
+      align-items: center; justify-content: center; padding: 20px;
+    }
+    #modal-overlay.open { display: flex; }
+    .modal {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; max-width: 680px; width: 100%;
+      max-height: 85vh; overflow-y: auto; padding: 30px;
+    }
+    .modal h2 { font-size: 1.4rem; margin-bottom: 20px; color: var(--blue-l); }
+    .modal-close { float: right; background: none; border: none; color: var(--muted); font-size: 1.4rem; cursor: pointer; line-height: 1; }
+    .history-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin-top: 16px; }
+    .history-table th { border-bottom: 1px solid var(--border); color: var(--muted); padding: 7px 8px; text-align: left; }
+    .history-table td { padding: 7px 8px; border-bottom: 1px solid #1e293b; }
+    .history-table tr:last-child td { border-bottom: none; }
+
+    /* ── EMPTY / LOADING ── */
+    .empty { text-align: center; color: var(--faint); padding: 48px 20px; font-size: 0.95rem; }
+    .spinner { display: inline-block; width: 22px; height: 22px; border: 3px solid var(--border); border-top-color: var(--blue); border-radius: 50%; animation: spin .7s linear infinite; vertical-align: middle; margin-right: 8px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error-box { background: #450a0a; border: 1px solid var(--red); border-radius: var(--radius); padding: 14px 18px; color: #fca5a5; font-size: 0.9rem; margin-bottom: 20px; }
+    .success-box { background: #052e16; border: 1px solid var(--green); border-radius: var(--radius); padding: 14px 18px; color: #86efac; font-size: 0.9rem; margin-bottom: 20px; }
+  </style>
+</head>
+<body>
+
+<!-- ── LOGIN ────────────────────────────────────────────── -->
+<div id="login-screen">
+  <div class="login-card">
+    <div class="logo">🎓</div>
+    <h1>Panel del Profesor</h1>
+    <p>EduQuest — Acceso exclusivo para el docente</p>
+    <div id="login-error" class="error-box" style="display:none;text-align:left;"></div>
+    <input id="login-email" type="email" value="alanvergara.salas@gmail.com"
+      style="width:100%;padding:11px 14px;background:#0f172a;border:1px solid #334155;border-radius:8px;color:#f1f5f9;font-size:0.95rem;margin-bottom:10px;"
+      placeholder="Correo"/>
+    <input id="login-pwd" type="password"
+      style="width:100%;padding:11px 14px;background:#0f172a;border:1px solid #334155;border-radius:8px;color:#f1f5f9;font-size:0.95rem;margin-bottom:16px;"
+      placeholder="Contraseña"
+      onkeydown="if(event.key==='Enter') doEmailLogin()"/>
+    <button class="btn-login" onclick="doEmailLogin()">
+      <span id="login-btn-text">Entrar</span>
+    </button>
+  </div>
+</div>
+
+<!-- ── APP ──────────────────────────────────────────────── -->
+<div id="app">
+  <header>
+    <div>
+      <h1>📊 Panel del Profesor — EduQuest</h1>
+      <div class="meta" id="header-meta">Cargando...</div>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;">
+      <button class="btn btn-sm" style="background:var(--surface);border:1px solid var(--border);color:var(--text);" onclick="loadData()">↻ Actualizar</button>
+      <button class="btn btn-sm" style="background:var(--surface);border:1px solid var(--border);color:var(--muted);" onclick="doLogout()">Salir</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="msg-box" style="display:none;margin-bottom:20px;"></div>
+
+    <!-- Stats globales -->
+    <div class="stats-row" id="global-stats">
+      <div class="stat-card"><div class="icon">👥</div><div class="val" id="st-students">—</div><div class="lbl">Alumnos</div></div>
+      <div class="stat-card"><div class="icon">🎮</div><div class="val" id="st-sessions">—</div><div class="lbl">Sesiones totales</div></div>
+      <div class="stat-card"><div class="icon">✅</div><div class="val" id="st-correct">—</div><div class="lbl">Respuestas correctas</div></div>
+      <div class="stat-card"><div class="icon">⏳</div><div class="val" id="st-pending">—</div><div class="lbl">Canjes pendientes</div></div>
+    </div>
+
+    <!-- Canjes pendientes -->
+    <div id="pending-section" style="display:none;">
+      <div class="section-title">🔔 Solicitudes de canje pendientes</div>
+      <div id="pending-list"></div>
+    </div>
+
+    <!-- Alumnos -->
+    <div class="section-title">👤 Alumnos</div>
+    <div id="students-container">
+      <div class="empty"><span class="spinner"></span> Cargando datos...</div>
+    </div>
+  </main>
+</div>
+
+<!-- ── MODAL DETALLE ALUMNO ──────────────────────────────── -->
+<div id="modal-overlay" onclick="e=>{ if(e.target===this) closeModal(); }">
+  <div class="modal" id="modal-content">
+    <button class="modal-close" onclick="closeModal()">✕</button>
+    <h2 id="modal-title"></h2>
+    <div id="modal-actions" style="margin-bottom:20px;"></div>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+// ── CONFIG ──────────────────────────────────────────────────────
+var FIREBASE_CONFIG = {
+  apiKey:            "AIzaSyD1LTdSwresmY0uBDr6-RBjN-wTs7Gca6o",
+  authDomain:        "proyecto-de-estudio-44ac5.firebaseapp.com",
+  projectId:         "proyecto-de-estudio-44ac5",
+  storageBucket:     "proyecto-de-estudio-44ac5.firebasestorage.app",
+  messagingSenderId: "506019016190",
+  appId:             "1:506019016190:web:6993cc0130c43e6deea4af"
+};
+var TEACHER_EMAIL = "alanvergara.salas@gmail.com";
+var REWARDS_CATALOG = [
+  { id:'r1', icon:'📝', name:'Sin tarea por 1 día',       pts:100,  lvl:2  },
+  { id:'r2', icon:'🪑', name:'Elige tu puesto de clase',  pts:150,  lvl:3  },
+  { id:'r3', icon:'⏰', name:'10 min de recreo extra',    pts:250,  lvl:5  },
+  { id:'r4', icon:'🎮', name:'Actividad libre en clase',  pts:350,  lvl:7  },
+  { id:'r5', icon:'⭐', name:'Punto extra en evaluación', pts:500,  lvl:10 },
+  { id:'r6', icon:'🎁', name:'Premio sorpresa',           pts:800,  lvl:15 },
+];
+
+// ── CATÁLOGO DE SETS DE PREGUNTAS ────────────────────────────────
+var SETS_CATALOG = [
+  { id:'quimica',     icon:'⚗️',  nombre:'Química',      cats:[
+    { key:'simbolos',       label:'🔤 Símbolos' },
+    { key:'grupos',         label:'📊 Grupos' },
+    { key:'propiedades',    label:'⚙️ Propiedades' },
+    { key:'adivina',        label:'🎯 Adivina el Elemento' },
+    { key:'reacciones',     label:'🔥 Reacciones Químicas' },
+    { key:'estequiometria', label:'⚖️ Estequiometría' },
+  ]},
+  { id:'lenguaje',    icon:'📖',  nombre:'Lenguaje',     cats:[
+    { key:'generos',       label:'📚 Géneros Literarios' },
+    { key:'figuras',       label:'✨ Figuras Literarias' },
+    { key:'denotativo',    label:'💬 Denotativo y Connotativo' },
+    { key:'argumentacion', label:'🗣️ Textos Argumentativos' },
+    { key:'dramatico',     label:'🎭 Texto Dramático' },
+  ]},
+  { id:'biologia',    icon:'🧬',  nombre:'Biología',     cats:[
+    { key:'evolucion',   label:'🦕 Evolución' },
+    { key:'ecosistemas', label:'🌿 Ecosistemas' },
+    { key:'ciclos',      label:'♻️ Ciclos Biogeoquímicos' },
+    { key:'impacto',     label:'🌍 Impacto Humano' },
+    { key:'taxonomia',   label:'🐾 Taxonomía Animal' },
+    { key:'reinos',      label:'👑 Reinos de la Vida' },
+  ]},
+  { id:'fisica',      icon:'⚡',  nombre:'Física',       cats:[
+    { key:'sonido', label:'🔊 Sonido y Ondas' },
+    { key:'luz',    label:'💡 Luz y Óptica' },
+    { key:'astro',  label:'🌍 Sistema Solar y Astronomía' },
+  ]},
+  { id:'matematicas', icon:'📐',  nombre:'Matemáticas',  cats:[
+    { key:'numeros',      label:'🔢 Números y Potencias' },
+    { key:'algebra',      label:'🔣 Álgebra y Ecuaciones' },
+    { key:'geometria',    label:'📐 Geometría' },
+    { key:'probabilidad', label:'🎲 Probabilidad' },
+  ]},
+  { id:'historia',    icon:'🏛️', nombre:'Historia',     cats:[
+    { key:'liberalismo', label:'🗽 Liberalismo y Estado-Nación' },
+    { key:'chile_xix',   label:'🇨🇱 Chile en el Siglo XIX' },
+    { key:'territorio',  label:'🗺️ Territorio y Conflictos' },
+    { key:'sociedad',    label:'⚒️ Sociedad y Economía' },
+  ]},
+];
+
+// ── XP / NIVEL (misma lógica que el juego) ──────────────────────
+var XP_BASE = 300, XP_FACTOR = 2.25;
+function xpToReachLevel(lvl) {
+  var total = 0;
+  for (var i = 1; i < lvl; i++) total += Math.round(XP_BASE * Math.pow(XP_FACTOR, i - 1));
+  return total;
+}
+function getLevel(xp) {
+  var lvl = 1;
+  while (xp >= xpToReachLevel(lvl + 1)) lvl++;
+  return lvl;
+}
+function xpForNextLevel(lvl) {
+  return xpToReachLevel(lvl + 1) - xpToReachLevel(lvl);
+}
+function xpIntoLevel(xp, lvl) {
+  return xp - xpToReachLevel(lvl);
+}
+
+// ── FIREBASE ────────────────────────────────────────────────────
+var db, auth, currentTeacher = null;
+
+window.addEventListener('load', function() {
+  if (typeof firebase === 'undefined') {
+    showLoginError('No se pudo cargar Firebase. Verifica tu conexión a internet.');
+    return;
+  }
+  var panelApp = firebase.initializeApp(FIREBASE_CONFIG, 'panel');
+  db   = panelApp.firestore();
+  auth = panelApp.auth();
+
+  auth.onAuthStateChanged(function(user) {
+    if (user && user.email === TEACHER_EMAIL) {
+      currentTeacher = user;
+      document.getElementById('login-screen').style.display = 'none';
+      document.getElementById('app').style.display = 'block';
+      document.getElementById('header-meta').textContent = 'Conectado como ' + user.email;
+      loadData();
+    } else if (user) {
+      auth.signOut();
+      showLoginError('Cuenta no autorizada: ' + user.email);
+    }
+  });
+});
+
+function doEmailLogin() {
+  if (!auth) { showLoginError('Firebase aún no está listo. Espera un momento.'); return; }
+  var email = document.getElementById('login-email').value.trim();
+  var pwd   = document.getElementById('login-pwd').value;
+  if (!email || !pwd) { showLoginError('Ingresa tu correo y contraseña.'); return; }
+  document.getElementById('login-btn-text').innerHTML = '<span class="spinner"></span>Conectando...';
+  auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).then(function() {
+    return auth.signInWithEmailAndPassword(email, pwd);
+  }).catch(function(e) {
+    document.getElementById('login-btn-text').textContent = 'Entrar';
+    var msg = e.code === 'auth/wrong-password' || e.code === 'auth/invalid-credential'
+      ? 'Contraseña incorrecta.'
+      : e.code === 'auth/user-not-found'
+      ? 'Usuario no encontrado. Créalo en Firebase Console → Authentication → Users.'
+      : e.message;
+    showLoginError(msg);
+  });
+}
+
+function doLogout() {
+  if (!auth) return;
+  auth.signOut().then(function() {
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('app').style.display = 'none';
+  });
+}
+
+function showLoginError(msg) {
+  var el = document.getElementById('login-error');
+  el.textContent = msg; el.style.display = 'block';
+}
+
+// ── CARGA DE DATOS ──────────────────────────────────────────────
+var allUsersData = [];
+
+async function loadData() {
+  document.getElementById('students-container').innerHTML =
+    '<div class="empty"><span class="spinner"></span> Cargando datos...</div>';
+  document.getElementById('msg-box').style.display = 'none';
+
+  try {
+    var usersSnap = await db.collection('users').get();
+    allUsersData = [];
+
+    for (var i = 0; i < usersSnap.docs.length; i++) {
+      var doc = usersSnap.docs[i];
+      var uid = doc.id;
+      var uData = doc.data();
+
+      // Sesiones
+      var sessSnap = await db.collection('users').doc(uid).collection('sessions').get();
+      var sessions = sessSnap.docs.map(function(d) { return Object.assign({ _id: d.id }, d.data()); });
+      var totalXP = sessions.reduce(function(a, s) { return a + (s.xp || 0); }, 0);
+      var totalCorrect = sessions.reduce(function(a, s) { return a + (s.correct || 0); }, 0);
+      var totalAnswered = sessions.reduce(function(a, s) { return a + (s.answered || 0); }, 0);
+
+      // Sesiones de login
+      var loginSnap = await db.collection('users').doc(uid).collection('loginSessions').orderBy('savedAt', 'desc').get();
+      var loginSessions = loginSnap.docs.map(function(d) { return Object.assign({ _id: d.id }, d.data()); });
+
+      // Recompensas
+      var redSnap = await db.collection('users').doc(uid).collection('redemptions').orderBy('requestedAt', 'desc').get();
+      var redemptions = redSnap.docs.map(function(d) { return Object.assign({ _id: d.id, _uid: uid }, d.data()); });
+      var spent = redemptions.filter(function(r) { return r.status === 'approved'; })
+                             .reduce(function(a, r) { return a + (r.pointsCost || 0); }, 0);
+      var pending = redemptions.filter(function(r) { return r.status === 'pending'; });
+
+      allUsersData.push({
+        uid: uid,
+        name: uData.name || 'Alumno',
+        lastActive: uData.lastActive,
+        sessions: sessions,
+        totalXP: totalXP,
+        totalCorrect: totalCorrect,
+        totalAnswered: totalAnswered,
+        points: totalXP - spent,
+        spent: spent,
+        redemptions: redemptions,
+        pendingRedemptions: pending,
+        loginSessions: loginSessions,
+        unlockedSets: uData.unlockedSets !== undefined ? uData.unlockedSets : null,
+      });
+    }
+
+    renderGlobalStats();
+    renderPending();
+    renderStudents();
+
+  } catch(e) {
+    document.getElementById('students-container').innerHTML =
+      '<div class="error-box">Error al cargar datos: ' + e.message + '</div>';
+  }
+}
+
+// ── STATS GLOBALES ──────────────────────────────────────────────
+function renderGlobalStats() {
+  var totalSessions = allUsersData.reduce(function(a,u){ return a+u.sessions.length; }, 0);
+  var totalCorrect  = allUsersData.reduce(function(a,u){ return a+u.totalCorrect; }, 0);
+  var totalPending  = allUsersData.reduce(function(a,u){ return a+u.pendingRedemptions.length; }, 0);
+  document.getElementById('st-students').textContent = allUsersData.length;
+  document.getElementById('st-sessions').textContent = totalSessions;
+  document.getElementById('st-correct').textContent  = totalCorrect;
+  document.getElementById('st-pending').textContent  = totalPending;
+  var st = document.getElementById('st-pending');
+  st.style.color = totalPending > 0 ? '#fbbf24' : '';
+}
+
+// ── CANJES PENDIENTES ───────────────────────────────────────────
+function renderPending() {
+  var allPending = [];
+  allUsersData.forEach(function(u) {
+    u.pendingRedemptions.forEach(function(r) {
+      allPending.push(Object.assign({ studentName: u.name }, r));
+    });
+  });
+
+  var sec = document.getElementById('pending-section');
+  var list = document.getElementById('pending-list');
+
+  if (allPending.length === 0) { sec.style.display = 'none'; return; }
+  sec.style.display = 'block';
+
+  list.innerHTML = allPending.map(function(r) {
+    var rew = REWARDS_CATALOG.find(function(c){ return c.id === r.rewardId; }) || {};
+    var ts = r.requestedAt ? new Date(r.requestedAt.seconds*1000).toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
+    return '<div class="redemption-card">' +
+      '<div class="rew-icon">' + (rew.icon||'🎁') + '</div>' +
+      '<div class="rew-info">' +
+        '<div class="rew-name">' + (r.rewardName||rew.name||'Recompensa') + '</div>' +
+        '<div class="rew-meta">👤 ' + r.studentName + ' · 🪙 ' + (r.pointsCost||0) + ' puntos · ' + ts + '</div>' +
+      '</div>' +
+      '<span class="badge-pending">Pendiente</span>' +
+      '<div style="display:flex;gap:8px;">' +
+        '<button class="btn btn-approve" onclick="resolveRedemption(\'' + r._uid + '\',\'' + r._id + '\',\'approved\')">✓ Aprobar</button>' +
+        '<button class="btn btn-reject"  onclick="resolveRedemption(\'' + r._uid + '\',\'' + r._id + '\',\'rejected\')">✕ Rechazar</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+// ── ALUMNOS ─────────────────────────────────────────────────────
+function pct(c, a) { return a > 0 ? Math.round(c / a * 100) : 0; }
+
+function renderStudents() {
+  var container = document.getElementById('students-container');
+  if (allUsersData.length === 0) {
+    container.innerHTML = '<div class="empty">No hay alumnos registrados aún.</div>';
+    return;
+  }
+
+  var sorted = allUsersData.slice().sort(function(a,b){ return b.totalXP - a.totalXP; });
+
+  container.innerHTML = '<div class="students-grid">' + sorted.map(function(u) {
+    var lvl = getLevel(u.totalXP);
+    var xpNeeded = xpForNextLevel(lvl);
+    var xpInto  = xpIntoLevel(u.totalXP, lvl);
+    var barPct  = xpNeeded > 0 ? Math.min(100, Math.round(xpInto / xpNeeded * 100)) : 100;
+    var acc     = pct(u.totalCorrect, u.totalAnswered);
+    var accColor = acc >= 80 ? '#10b981' : acc >= 50 ? '#f59e0b' : '#ef4444';
+    var pendCount = u.pendingRedemptions.length;
+
+    // Última sesión: inicio y fin
+    var lastSess = u.sessions[0] || null;
+    var lastSessHtml = '';
+    if (lastSess) {
+      var startDt = lastSess.startTs ? new Date(lastSess.startTs) : null;
+      var endDt   = lastSess.savedAt ? new Date(lastSess.savedAt.seconds*1000)
+                  : (startDt && lastSess.durSecs ? new Date(lastSess.startTs + lastSess.durSecs*1000) : null);
+      var fmt = function(d) { return d ? d.toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit'}) + ' ' + d.toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}) : '—'; };
+      lastSessHtml = '<div style="font-size:0.72rem;color:var(--faint);margin-top:6px;display:flex;gap:10px;flex-wrap:wrap;">' +
+        '<span>🕐 Inicio: ' + fmt(startDt) + '</span>' +
+        '<span>🏁 Fin: ' + fmt(endDt) + '</span>' +
+      '</div>';
+    } else {
+      lastSessHtml = '<div style="font-size:0.72rem;color:var(--faint);margin-top:6px;">Sin sesiones aún</div>';
+    }
+
+    return '<div class="student-card" onclick="openModal(\'' + u.uid + '\')">' +
+      '<div class="top">' +
+        '<div>' +
+          '<div class="name">👤 ' + u.name + (pendCount>0?' <span style="background:#854d0e;color:#fcd34d;font-size:0.7rem;padding:2px 8px;border-radius:20px;font-weight:700;margin-left:6px;">' + pendCount + ' canje</span>':'') + '</div>' +
+          lastSessHtml +
+        '</div>' +
+        '<span class="lvl-badge">Nv. ' + lvl + '</span>' +
+      '</div>' +
+      '<div class="metrics-row">' +
+        '<div class="metric-pill">⭐ ' + u.totalXP.toLocaleString() + ' XP</div>' +
+        '<div class="metric-pill">🪙 ' + u.points.toLocaleString() + ' pts</div>' +
+        '<div class="metric-pill" style="color:' + accColor + '">✅ ' + acc + '% acierto</div>' +
+        '<div class="metric-pill">🎮 ' + u.sessions.length + ' sesiones</div>' +
+      '</div>' +
+      '<div class="xp-bar-wrap">' +
+        '<div class="xp-bar-label">' +
+          '<span>Nv. ' + lvl + '</span>' +
+          '<span style="color:var(--purple)">' + xpInto.toLocaleString() + ' / ' + xpNeeded.toLocaleString() + ' XP → Nv. ' + (lvl+1) + '</span>' +
+        '</div>' +
+        '<div class="xp-bar-bg"><div class="xp-bar-fill" style="width:' + barPct + '%"></div></div>' +
+      '</div>' +
+    '</div>';
+  }).join('') + '</div>';
+}
+
+// ── MODAL DETALLE ───────────────────────────────────────────────
+function openModal(uid) {
+  var u = allUsersData.find(function(x){ return x.uid === uid; });
+  if (!u) return;
+  var lvl = getLevel(u.totalXP);
+  document.getElementById('modal-title').textContent = '👤 ' + u.name;
+  document.getElementById('modal-actions').innerHTML =
+    '<button class="btn btn-sm" style="background:#450a0a;color:#fca5a5;border:1px solid var(--red);" ' +
+    'onclick="resetStudent(\'' + u.uid + '\',\'' + u.name + '\')">' +
+    '🗑️ Resetear XP &amp; Nivel</button>';
+
+  var subjectLabels = { quimica:'⚗️ Química', lenguaje:'📖 Lenguaje', biologia:'🧬 Biología', fisica:'⚡ Física', matematicas:'📐 Matemáticas', historia:'🏛️ Historia', mixto:'🌟 Mixto' };
+  var difLabels = { facil: 'Fácil', medio: 'Medio', dificil: 'Difícil', extremo: 'Extremo' };
+
+  // historial de sesiones
+  var sessRows = u.sessions.slice(0,30).map(function(s, i) {
+    var ts = s.savedAt ? new Date(s.savedAt.seconds*1000).toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit'}) : '—';
+    return '<tr>' +
+      '<td>' + (u.sessions.length - i) + '</td>' +
+      '<td>' + ts + '</td>' +
+      '<td>' + (subjectLabels[s.subject]||s.subject||'—') + '</td>' +
+      '<td>' + (difLabels[s.difficulty]||s.difficulty||'—') + '</td>' +
+      '<td style="color:#10b981">' + (s.correct||0) + '✓</td>' +
+      '<td style="color:#ef4444">' + (s.wrong||0) + '✗</td>' +
+      '<td style="color:#fbbf24">+' + (s.xp||0) + ' XP</td>' +
+    '</tr>';
+  }).join('');
+
+  // canjes
+  var redRows = u.redemptions.map(function(r) {
+    var statusColor = r.status==='approved'?'#10b981':r.status==='rejected'?'#ef4444':'#fbbf24';
+    var statusLabel = r.status==='approved'?'Aprobado':r.status==='rejected'?'Rechazado':'Pendiente';
+    var ts = r.requestedAt ? new Date(r.requestedAt.seconds*1000).toLocaleDateString('es-ES') : '—';
+    return '<tr>' +
+      '<td>' + ts + '</td>' +
+      '<td>' + (r.rewardName||'—') + '</td>' +
+      '<td>🪙 ' + (r.pointsCost||0) + '</td>' +
+      '<td style="color:' + statusColor + ';font-weight:600">' + statusLabel + '</td>' +
+      (r.status==='pending' ?
+        '<td><button class="btn btn-approve btn-sm" onclick="resolveRedemption(\'' + u.uid + '\',\'' + r._id + '\',\'approved\')">✓</button> <button class="btn btn-reject btn-sm" onclick="resolveRedemption(\'' + u.uid + '\',\'' + r._id + '\',\'rejected\')">✕</button></td>' :
+        '<td>—</td>') +
+    '</tr>';
+  }).join('');
+
+  document.getElementById('modal-body').innerHTML =
+    '<div class="stats-row" style="margin-bottom:24px;">' +
+      '<div class="stat-card"><div class="icon">⭐</div><div class="val" style="color:#a855f7">Nv. ' + lvl + '</div><div class="lbl">' + u.totalXP.toLocaleString() + ' XP totales</div></div>' +
+      '<div class="stat-card"><div class="icon">🪙</div><div class="val" style="color:#fbbf24">' + u.points.toLocaleString() + '</div><div class="lbl">Puntos disponibles</div></div>' +
+      '<div class="stat-card"><div class="icon">✅</div><div class="val" style="color:#10b981">' + pct(u.totalCorrect,u.totalAnswered) + '%</div><div class="lbl">Precisión (' + u.totalCorrect + '/' + u.totalAnswered + ')</div></div>' +
+      '<div class="stat-card"><div class="icon">🎮</div><div class="val">' + u.sessions.length + '</div><div class="lbl">Sesiones</div></div>' +
+    '</div>' +
+    renderSetsHTML(u) +
+    renderLoginSessionsHTML(u) +
+    (u.redemptions.length > 0 ?
+      '<div class="section-title" style="margin-bottom:10px;">Historial de canjes</div>' +
+      '<table class="history-table"><thead><tr><th>Fecha</th><th>Premio</th><th>Costo</th><th>Estado</th><th>Acción</th></tr></thead><tbody>' + redRows + '</tbody></table><br>' : '') +
+    (u.sessions.length > 0 ?
+      '<div class="section-title" style="margin-bottom:10px;">Últimas ' + Math.min(u.sessions.length,30) + ' sesiones</div>' +
+      '<table class="history-table"><thead><tr><th>#</th><th>Fecha</th><th>Materia</th><th>Dificultad</th><th>✓</th><th>✗</th><th>XP</th></tr></thead><tbody>' + sessRows + '</tbody></table>' :
+      '<div class="empty">Sin sesiones registradas aún.</div>');
+
+  document.getElementById('modal-overlay').classList.add('open');
+}
+
+function closeModal() {
+  document.getElementById('modal-overlay').classList.remove('open');
+}
+document.getElementById('modal-overlay').addEventListener('click', function(e) {
+  if (e.target === this) closeModal();
+});
+
+// ── APROBAR / RECHAZAR CANJE ────────────────────────────────────
+async function resolveRedemption(uid, redemptionId, newStatus) {
+  var label = newStatus === 'approved' ? 'aprobar' : 'rechazar';
+  if (!confirm('¿Deseas ' + label + ' este canje?')) return;
+  try {
+    await db.collection('users').doc(uid).collection('redemptions').doc(redemptionId).update({
+      status: newStatus,
+      resolvedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    showMsg(newStatus === 'approved' ? '✅ Canje aprobado correctamente.' : '✕ Canje rechazado.', newStatus === 'approved' ? 'success' : 'error');
+    await loadData();
+    // Si el modal está abierto con este usuario, refrescarlo
+    var modal = document.getElementById('modal-overlay');
+    if (modal.classList.contains('open')) openModal(uid);
+  } catch(e) {
+    showMsg('Error: ' + e.message, 'error');
+  }
+}
+
+function showMsg(text, type) {
+  var box = document.getElementById('msg-box');
+  box.className = type === 'success' ? 'success-box' : 'error-box';
+  box.textContent = text;
+  box.style.display = 'block';
+  setTimeout(function() { box.style.display = 'none'; }, 4000);
+}
+
+// ── SETS DE PREGUNTAS ───────────────────────────────────────────
+function getEffectiveSets(unlockedSets) {
+  // null/undefined = sin configurar → todo desbloqueado por defecto
+  if (unlockedSets === null || unlockedSets === undefined) {
+    var all = {};
+    SETS_CATALOG.forEach(function(mat) {
+      mat.cats.forEach(function(cat) { all[mat.id + '_' + cat.key] = true; });
+    });
+    return { configured: false, sets: all };
+  }
+  return { configured: true, sets: unlockedSets };
+}
+
+function renderSetsHTML(u) {
+  var effective = getEffectiveSets(u.unlockedSets);
+  var sets = effective.sets;
+  var unlockedCount = Object.values(sets).filter(Boolean).length;
+  var totalCount = Object.keys(sets).length;
+
+  var html = '<div style="margin-bottom:28px;border:1px solid var(--border);border-radius:10px;padding:18px 20px;">';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">';
+  html += '<div class="section-title" style="margin-bottom:0;">🔓 Sets de Preguntas</div>';
+  html += '<span style="font-size:0.78rem;color:var(--muted);">' + unlockedCount + '/' + totalCount + ' activos</span>';
+  html += '</div>';
+
+  if (!effective.configured) {
+    html += '<div style="background:#1e3a5f;border:1px solid #3b82f6;border-radius:8px;padding:9px 13px;font-size:0.8rem;color:#93c5fd;margin-bottom:14px;">' +
+      '⚡ Sin configurar — el alumno ve todas las categorías. Al hacer click en un toggle se activa el control individual.' +
+      '</div>';
+  }
+
+  SETS_CATALOG.forEach(function(mat) {
+    html += '<div style="margin-bottom:14px;">';
+    html += '<div style="font-size:0.78rem;font-weight:700;color:var(--muted);margin-bottom:7px;text-transform:uppercase;letter-spacing:0.05em;">' + mat.icon + ' ' + mat.nombre + '</div>';
+    html += '<div style="display:flex;flex-wrap:wrap;gap:7px;">';
+    mat.cats.forEach(function(cat) {
+      var key = mat.id + '_' + cat.key;
+      var isOn = sets[key] === true;
+      html += '<button onclick="toggleSet(\'' + u.uid + '\',\'' + key + '\')" ' +
+        'title="' + (isOn ? 'Click para bloquear' : 'Click para desbloquear') + '" ' +
+        'style="padding:5px 11px;border-radius:20px;font-size:0.76rem;font-weight:600;cursor:pointer;' +
+        'border:1px solid ' + (isOn ? 'var(--green)' : 'var(--border)') + ';' +
+        'background:' + (isOn ? '#052e16' : '#0f172a') + ';' +
+        'color:' + (isOn ? '#4ade80' : 'var(--muted)') + ';' +
+        'transition:all 0.2s;">' +
+        (isOn ? '✅ ' : '🔒 ') + cat.label +
+        '</button>';
+    });
+    html += '</div></div>';
+  });
+
+  html += '</div>';
+  return html;
+}
+
+function fmtDurPanel(secs) {
+  if (!secs || secs < 60) return (secs || 0) + 's';
+  var m = Math.floor(secs / 60), s = secs % 60;
+  return m + 'min' + (s > 0 ? ' ' + s + 's' : '');
+}
+
+function renderLoginSessionsHTML(u) {
+  var ls        = u.loginSessions || [];
+  var allQuiz   = u.sessions      || [];
+
+  var SUBJ_ICON = { quimica:'⚗️', lenguaje:'📖', biologia:'🧬', fisica:'⚡', matematicas:'📐', historia:'🏛️', mixto:'🌟' };
+  var SUBJ_NAME = { quimica:'Química', lenguaje:'Lenguaje', biologia:'Biología', fisica:'Física', matematicas:'Matemáticas', historia:'Historia', mixto:'Modo Mixto' };
+
+  var totalSecs = ls.reduce(function(a, s) { return a + (s.durSecs || 0); }, 0);
+
+  var html = '<div style="margin-bottom:28px;border:1px solid var(--border);border-radius:10px;padding:18px 20px;">';
+  html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">';
+  html += '<div class="section-title" style="margin-bottom:0;">🕐 Sesiones de Estudio</div>';
+  html += '<span style="font-size:0.78rem;color:var(--muted);">' + ls.length + ' sesiones</span>';
+  html += '</div>';
+  if (totalSecs > 0) {
+    html += '<div style="font-size:0.8rem;color:var(--muted);margin-bottom:14px;">Tiempo total acumulado: <strong style="color:var(--blue-l)">' + fmtDurPanel(totalSecs) + '</strong></div>';
+  } else {
+    html += '<div style="margin-bottom:14px;"></div>';
+  }
+
+  if (ls.length === 0) {
+    html += '<div style="color:var(--faint);font-size:0.85rem;text-align:center;padding:12px 0;">Sin sesiones registradas aún.</div>';
+    html += '</div>';
+    return html;
+  }
+
+  ls.slice(0, 20).forEach(function(login) {
+    var loginStart = login.startTs || 0;
+    var loginEnd   = loginStart + (login.durSecs || 0) * 1000;
+
+    // Quiz sessions that happened inside this login window
+    var quizInWindow = allQuiz.filter(function(s) {
+      return s.startTs && s.startTs >= loginStart && s.startTs <= loginEnd;
+    });
+
+    // Group by subject + mode to aggregate time and accuracy
+    var byGroup = {};
+    quizInWindow.forEach(function(s) {
+      var subj    = s.subject || 'mixto';
+      var knight  = !!(s.extra && s.extra.mode === 'knight');
+      var groupKey = (knight ? 'k_' : 'q_') + subj;
+      // Estimate quiz duration: savedAt (server ts in seconds) minus startTs (ms → s)
+      var quizSecs = (s.savedAt && s.startTs)
+        ? Math.max(0, Math.round(s.savedAt.seconds - s.startTs / 1000))
+        : 0;
+      if (!byGroup[groupKey]) {
+        byGroup[groupKey] = { subj: subj, knight: knight, secs: 0, correct: 0, answered: 0, rounds: 0 };
+      }
+      byGroup[groupKey].secs     += quizSecs;
+      byGroup[groupKey].correct  += s.correct  || 0;
+      byGroup[groupKey].answered += s.answered || 0;
+      byGroup[groupKey].rounds   += 1;
+    });
+
+    var startDt   = loginStart ? new Date(loginStart) : null;
+    var fmtDate   = startDt ? startDt.toLocaleDateString('es-ES', { day:'2-digit', month:'2-digit', year:'numeric' }) : '—';
+    var fmtTime   = startDt ? startDt.toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' }) : '—';
+    var reasonBadge = login.reason === 'inactivity'
+      ? '<span style="background:#451a03;color:#fcd34d;font-size:0.7rem;padding:2px 8px;border-radius:20px;font-weight:600;white-space:nowrap;">⏰ Inactividad</span>'
+      : '<span style="background:#052e16;color:#86efac;font-size:0.7rem;padding:2px 8px;border-radius:20px;font-weight:600;white-space:nowrap;">✓ Manual</span>';
+
+    var groupKeys = Object.keys(byGroup);
+    html += '<div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:10px;">';
+
+    // ── Fila superior: fecha, hora, duración, cierre ──
+    html += '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:' + (groupKeys.length ? '10' : '0') + 'px;">';
+    html += '<span style="font-size:0.8rem;color:var(--muted);min-width:40px;">' + fmtDate + '</span>';
+    html += '<span style="font-size:0.82rem;color:var(--text);font-weight:600;">🕐 ' + fmtTime + '</span>';
+    html += '<span style="font-size:0.82rem;color:var(--blue-l);font-weight:700;">⏱ ' + fmtDurPanel(login.durSecs || 0) + '</span>';
+    html += reasonBadge;
+    if (quizInWindow.length > 0) {
+      html += '<span style="font-size:0.72rem;color:var(--faint);margin-left:auto;">' + quizInWindow.length + ' ronda' + (quizInWindow.length !== 1 ? 's' : '') + '</span>';
+    }
+    html += '</div>';
+
+    // ── Pills de materias estudiadas ──
+    if (groupKeys.length > 0) {
+      html += '<div style="display:flex;flex-wrap:wrap;gap:6px;">';
+      groupKeys.forEach(function(gk) {
+        var g    = byGroup[gk];
+        var icon = g.knight ? '⚔️' : (SUBJ_ICON[g.subj] || '📚');
+        var name = (SUBJ_NAME[g.subj] || g.subj) + (g.knight ? ' · Caballero' : '');
+        var pctVal   = g.answered > 0 ? Math.round(g.correct / g.answered * 100) : -1;
+        var pctColor = pctVal >= 70 ? '#4ade80' : pctVal >= 50 ? '#fbbf24' : '#f87171';
+        html += '<div style="display:flex;align-items:center;gap:6px;background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:5px 10px;font-size:0.76rem;">';
+        html += '<span>' + icon + ' ' + name + '</span>';
+        if (g.secs > 0) html += '<span style="color:var(--blue-l);">⏱' + fmtDurPanel(g.secs) + '</span>';
+        if (pctVal >= 0) html += '<span style="color:' + pctColor + ';font-weight:700;">' + pctVal + '%</span>';
+        html += '<span style="color:var(--faint);">(' + g.rounds + 'r)</span>';
+        html += '</div>';
+      });
+      html += '</div>';
+    } else {
+      html += '<div style="font-size:0.75rem;color:var(--faint);font-style:italic;">Sin rondas de preguntas en esta sesión</div>';
+    }
+
+    html += '</div>';
+  });
+
+  html += '</div>';
+  return html;
+}
+
+async function toggleSet(uid, setKey) {
+  var u = allUsersData.find(function(x){ return x.uid === uid; });
+  if (!u) return;
+
+  var effective = getEffectiveSets(u.unlockedSets);
+  var newSets = Object.assign({}, effective.sets);
+  newSets[setKey] = !newSets[setKey];
+
+  try {
+    await db.collection('users').doc(uid).update({ unlockedSets: newSets });
+    u.unlockedSets = newSets;
+    // Re-render solo la sección de sets sin cerrar el modal
+    openModal(uid);
+  } catch(e) {
+    showMsg('Error al actualizar set: ' + e.message, 'error');
+  }
+}
+
+// ── RESETEAR ALUMNO ─────────────────────────────────────────────
+async function resetStudent(uid, name) {
+  if (!confirm('⚠️ ¿Resetear toda la XP, nivel y puntos de ' + name + '?\n\nEsto elimina todas sus sesiones y canjes. Esta acción no se puede deshacer.')) return;
+
+  var actionsDiv = document.getElementById('modal-actions');
+  actionsDiv.innerHTML = '<span class="spinner"></span> Reseteando...';
+
+  try {
+    // Eliminar todas las sesiones
+    var sessSnap = await db.collection('users').doc(uid).collection('sessions').get();
+    var batch = db.batch();
+    var batchCount = 0;
+    for (var i = 0; i < sessSnap.docs.length; i++) {
+      batch.delete(sessSnap.docs[i].ref);
+      batchCount++;
+      if (batchCount === 499) {
+        await batch.commit();
+        batch = db.batch();
+        batchCount = 0;
+      }
+    }
+
+    // Eliminar todos los canjes
+    var redSnap = await db.collection('users').doc(uid).collection('redemptions').get();
+    for (var j = 0; j < redSnap.docs.length; j++) {
+      batch.delete(redSnap.docs[j].ref);
+      batchCount++;
+      if (batchCount === 499) {
+        await batch.commit();
+        batch = db.batch();
+        batchCount = 0;
+      }
+    }
+
+    if (batchCount > 0) await batch.commit();
+
+    closeModal();
+    showMsg('✅ ' + name + ' reseteado correctamente. XP y puntos en cero.', 'success');
+    await loadData();
+  } catch(e) {
+    actionsDiv.innerHTML =
+      '<button class="btn btn-sm" style="background:#450a0a;color:#fca5a5;border:1px solid var(--red);" ' +
+      'onclick="resetStudent(\'' + uid + '\',\'' + name + '\')">' +
+      '🗑️ Resetear XP &amp; Nivel</button>';
+    showMsg('Error al resetear: ' + e.message, 'error');
+  }
+}
+</script>
+</body>
+</html>

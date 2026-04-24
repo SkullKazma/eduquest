@@ -1,0 +1,23 @@
+var QUIMICA_CONFIG = {
+  id: 'quimica',
+  nombre: 'Química',
+  icono: '⚗️',
+  color: '#3b82f6',
+  colorGrad: 'linear-gradient(135deg, #3b82f6, #60a5fa)',
+  descripcion: 'Aprende la Tabla Periódica',
+  hasTable: true,
+  catLabels: {
+    simbolos:       '🔤 Símbolos',
+    grupos:         '📊 Grupos',
+    propiedades:    '⚙️ Propiedades',
+    adivina:        '🎯 Adivina',
+    base:           '⚛️ Fundamentos',
+    tabla:          '🗂️ Tabla Periódica',
+    tipos:          '🧪 Tipos de Elementos',
+    avanzado:       '🔬 Conceptos Avanzados',
+    reacciones:     '🔥 Reacciones Químicas',
+    estequiometria: '⚖️ Estequiometría',
+    historia:       '📚 Historia de la Química',
+    linea_tiempo:   '⏳ Línea de Tiempo',
+  },
+};

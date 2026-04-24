@@ -1,0 +1,1704 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EduQuest — Plataforma de Aprendizaje</title>
+
+  <!-- Firebase CDN -->
+  <script src="https://www.gstatic.com/firebasejs/10.11.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.11.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.11.0/firebase-auth-compat.js"></script>
+
+  <!-- Firebase config + helpers -->
+  <script>
+  var FIREBASE_CONFIG = {
+    apiKey:            "AIzaSyD1LTdSwresmY0uBDr6-RBjN-wTs7Gca6o",
+    authDomain:        "proyecto-de-estudio-44ac5.firebaseapp.com",
+    projectId:         "proyecto-de-estudio-44ac5",
+    storageBucket:     "proyecto-de-estudio-44ac5.firebasestorage.app",
+    messagingSenderId: "506019016190",
+    appId:             "1:506019016190:web:6993cc0130c43e6deea4af"
+  };
+  var TEACHER_EMAIL = "alanvergara.salas@gmail.com";
+  var REWARDS_CATALOG = [
+    { id:'r1', icon:'📝', name:'Sin tarea por 1 día',      pts:100, lvl:2 },
+    { id:'r2', icon:'🪑', name:'Elige tu puesto de clase', pts:150, lvl:3 },
+    { id:'r3', icon:'⏰', name:'10 min de recreo extra',   pts:250, lvl:5 },
+    { id:'r4', icon:'🎮', name:'Actividad libre en clase', pts:350, lvl:7 },
+    { id:'r5', icon:'⭐', name:'Punto extra en evaluación',pts:500, lvl:10 },
+    { id:'r6', icon:'🎁', name:'Premio sorpresa',          pts:800, lvl:15 },
+  ];
+  var fbDb=null, fbAuth=null, fbUid=null, fbIsReady=false, fbOnReady=null;
+  function fbConfigured() { return FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.apiKey !== 'REEMPLAZA_API_KEY'; }
+  function fbInit() {
+    if (!fbConfigured()) return;
+    try {
+      firebase.initializeApp(FIREBASE_CONFIG);
+      fbDb = firebase.firestore(); fbAuth = firebase.auth();
+      fbAuth.onAuthStateChanged(function(user) {
+        if (user) { fbUid=user.uid; fbIsReady=true; localStorage.setItem('cq_fb_uid',fbUid); fbFlushQueue(); if(fbOnReady) fbOnReady('synced'); }
+      });
+      fbAuth.signInAnonymously().catch(function(e) { if(fbOnReady) fbOnReady('error'); });
+    } catch(e) { console.warn('[FB]',e.message); }
+  }
+  function fbGetQueue() { try{return JSON.parse(localStorage.getItem('cq_fb_queue')||'[]');}catch(e){return[];} }
+  async function fbSaveSession(session) {
+    if (!fbDb||!fbUid) { var q=fbGetQueue(); q.push(session); localStorage.setItem('cq_fb_queue',JSON.stringify(q)); return; }
+    try {
+      await fbDb.collection('users').doc(fbUid).collection('sessions').add(Object.assign({},session,{savedAt:firebase.firestore.FieldValue.serverTimestamp()}));
+      var uName=localStorage.getItem('cq_active_user_name')||'Alumno';
+      await fbDb.collection('users').doc(fbUid).set({name:uName,lastActive:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});
+    } catch(e) { var q2=fbGetQueue(); q2.push(session); localStorage.setItem('cq_fb_queue',JSON.stringify(q2)); }
+  }
+  async function fbFlushQueue() { if(!fbDb||!fbUid) return; var q=fbGetQueue(); if(!q.length) return; localStorage.removeItem('cq_fb_queue'); for(var i=0;i<q.length;i++) await fbSaveSession(q[i]); }
+  async function fbSaveLoginSession(data) {
+    if (!fbDb || !fbUid) return;
+    try {
+      await fbDb.collection('users').doc(fbUid).collection('loginSessions').add(
+        Object.assign({}, data, { savedAt: firebase.firestore.FieldValue.serverTimestamp() })
+      );
+    } catch(e) { console.warn('[FB] loginSession:', e.message); }
+  }
+  async function fbRequestRedemption(rewardId,rewardName,pts) {
+    if(!fbDb||!fbUid) return {ok:false,error:'Sin conexión'};
+    try { await fbDb.collection('users').doc(fbUid).collection('redemptions').add({rewardId,rewardName,pointsCost:pts,status:'pending',requestedAt:firebase.firestore.FieldValue.serverTimestamp()}); return {ok:true}; }
+    catch(e) { return {ok:false,error:e.message}; }
+  }
+  async function fbGetMyRedemptions() { if(!fbDb||!fbUid) return []; try { var snap=await fbDb.collection('users').doc(fbUid).collection('redemptions').orderBy('requestedAt','desc').get(); return snap.docs.map(function(d){return Object.assign({id:d.id},d.data());}); } catch(e){return[];} }
+  async function fbGetVerifiedBalance() { if(!fbDb||!fbUid) return null; try { var s=await fbDb.collection('users').doc(fbUid).collection('sessions').get(); var earned=s.docs.reduce(function(a,d){return a+(d.data().xp||0);},0); var r=await fbDb.collection('users').doc(fbUid).collection('redemptions').where('status','==','approved').get(); var spent=r.docs.reduce(function(a,d){return a+(d.data().pointsCost||0);},0); return earned-spent; } catch(e){return null;} }
+  async function fbTeacherLogin() { if(!fbAuth) return {ok:false,error:'Firebase no iniciado'}; try { var p=new firebase.auth.GoogleAuthProvider(); p.setCustomParameters({login_hint:TEACHER_EMAIL}); var res=await fbAuth.signInWithPopup(p); if(res.user.email!==TEACHER_EMAIL){await fbAuth.signInAnonymously();return{ok:false,error:'Email no autorizado: '+res.user.email};} return{ok:true,email:res.user.email}; } catch(e){return{ok:false,error:e.message};} }
+  async function fbLoadAllUsers() { if(!fbDb) return []; try { var snap=await fbDb.collection('users').get(); var users=[]; for(var i=0;i<snap.docs.length;i++){var doc=snap.docs[i],uid=doc.id,prof=doc.data(); var sSnap=await fbDb.collection('users').doc(uid).collection('sessions').orderBy('savedAt','desc').get(); var sessions=sSnap.docs.map(function(d){return d.data();}); var rSnap=await fbDb.collection('users').doc(uid).collection('redemptions').orderBy('requestedAt','desc').get(); var redemptions=rSnap.docs.map(function(d){return Object.assign({id:d.id},d.data());}); var earned=sessions.reduce(function(a,s){return a+(s.xp||0);},0); var spent=redemptions.filter(function(r){return r.status==='approved';}).reduce(function(a,r){return a+(r.pointsCost||0);},0); users.push(Object.assign({uid,sessions,redemptions,verifiedBalance:earned-spent},prof));} return users; } catch(e){return[];} }
+  async function fbUpdateRedemption(uid,redemptionId,newStatus) { if(!fbDb) return {ok:false}; try{await fbDb.collection('users').doc(uid).collection('redemptions').doc(redemptionId).update({status:newStatus,resolvedAt:firebase.firestore.FieldValue.serverTimestamp()});return{ok:true};}catch(e){return{ok:false,error:e.message};} }
+  fbInit();
+  </script>
+
+  <!-- Quimica data -->
+  <script src="materias/quimica/config.js"></script>
+  <script src="materias/quimica/elements.js"></script>
+  <script src="materias/quimica/questions.js"></script>
+  <script src="materias/quimica/knowledge.js"></script>
+  <script src="materias/quimica/timeline.js"></script>
+  <script src="materias/quimica/knight-data.js"></script>
+
+  <!-- Lenguaje data -->
+  <script src="materias/lenguaje/config.js"></script>
+  <script src="materias/lenguaje/questions.js"></script>
+  <script src="materias/lenguaje/knowledge.js"></script>
+  <script src="materias/lenguaje/timeline.js"></script>
+
+  <!-- Biologia data -->
+  <script src="materias/biologia/config.js"></script>
+  <script src="materias/biologia/questions.js"></script>
+  <script src="materias/biologia/knowledge.js"></script>
+  <script src="materias/biologia/timeline.js"></script>
+
+  <!-- Fisica data -->
+  <script src="materias/fisica/config.js"></script>
+  <script src="materias/fisica/questions.js"></script>
+  <script src="materias/fisica/knowledge.js"></script>
+  <script src="materias/fisica/timeline.js"></script>
+
+  <!-- Matematicas data -->
+  <script src="materias/matematicas/config.js"></script>
+  <script src="materias/matematicas/questions.js"></script>
+  <script src="materias/matematicas/knowledge.js"></script>
+  <script src="materias/matematicas/timeline.js"></script>
+
+  <!-- Historia data -->
+  <script src="materias/historia/config.js"></script>
+  <script src="materias/historia/questions.js"></script>
+  <script src="materias/historia/knowledge.js"></script>
+  <script src="materias/historia/timeline.js"></script>
+
+  <!-- Vendor -->
+  <script src="vendor/react.development.js"></script>
+  <script src="vendor/react-dom.development.js"></script>
+  <script src="vendor/babel.min.js"></script>
+
+  <style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; background:linear-gradient(135deg,#0f172a 0%,#1a2a4a 100%); min-height:100vh; color:#fff; overflow-x:hidden; }
+  #root { min-height:100vh; }
+  button { cursor:pointer; border:none; font-weight:bold; transition:all 0.3s; border-radius:8px; }
+  button:hover { transform:translateY(-2px); box-shadow:0 4px 12px rgba(0,0,0,0.3); }
+  @keyframes bounce { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-10px)} }
+  @keyframes fadeIn { from{opacity:0} to{opacity:1} }
+  @keyframes slideUp { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
+  .fade-in { animation:fadeIn 0.3s ease-in; }
+  .timer-fill { height:100%; background:linear-gradient(90deg,#10b981,#f59e0b,#ef4444); transition:width 0.1s linear; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// ── REGISTRO DE MATERIAS ──────────────────────────────────────────
+const MATERIAS = [
+  { id:'quimica',     config:QUIMICA_CONFIG,     questions:QUIMICA_QUESTIONS.flat(), knowledge:QUIMICA_KNOWLEDGE,  elements:QUIMICA_ELEMENTS, categories:QUIMICA_CATEGORIES, timeline:QUIMICA_TIMELINE },
+  { id:'lenguaje',    config:LENGUAJE_CONFIG,    questions:LENGUAJE_QUESTIONS,    knowledge:LENGUAJE_KNOWLEDGE,    timeline:LENGUAJE_TIMELINE },
+  { id:'biologia',    config:BIOLOGIA_CONFIG,    questions:BIOLOGIA_QUESTIONS,    knowledge:BIOLOGIA_KNOWLEDGE,    timeline:BIOLOGIA_TIMELINE },
+  { id:'fisica',      config:FISICA_CONFIG,      questions:FISICA_QUESTIONS,      knowledge:FISICA_KNOWLEDGE,      timeline:FISICA_TIMELINE },
+  { id:'matematicas', config:MATEMATICAS_CONFIG, questions:MATEMATICAS_QUESTIONS, knowledge:MATEMATICAS_KNOWLEDGE, timeline:MATEMATICAS_TIMELINE },
+  { id:'historia',    config:HISTORIA_CONFIG,    questions:HISTORIA_QUESTIONS,    knowledge:HISTORIA_KNOWLEDGE,    timeline:HISTORIA_TIMELINE },
+];
+
+// ── LOGROS ────────────────────────────────────────────────────────
+const ACHIEVEMENTS_DEF = [
+  { id:'first_quiz',  icon:'🎮', name:'Primera Prueba',     desc:'Completa tu primer quiz',                  cat:'progreso' },
+  { id:'perfect',     icon:'⭐', name:'¡Perfecto!',          desc:'Saca 10/10 en un quiz',                   cat:'progreso' },
+  { id:'veteran',     icon:'🏅', name:'Veterano',            desc:'Completa 10 rondas de quiz',               cat:'progreso' },
+  { id:'level5',      icon:'🥈', name:'Nivel 5',             desc:'Alcanza el nivel 5',                       cat:'nivel'    },
+  { id:'level10',     icon:'🥇', name:'Nivel 10',            desc:'Alcanza el nivel 10',                      cat:'nivel'    },
+  { id:'level20',     icon:'🏆', name:'Maestro',             desc:'Alcanza el nivel 20',                      cat:'nivel'    },
+  { id:'knight10',    icon:'⚔️', name:'Guerrero',            desc:'10 correctas seguidas en Modo Caballero',  cat:'caballero'},
+  { id:'knight50',    icon:'🛡️', name:'Campeón',             desc:'50 correctas en Modo Caballero',           cat:'caballero'},
+  { id:'multi',       icon:'🌟', name:'Multidisciplinar',   desc:'Juega en 2 materias distintas',             cat:'plataforma'},
+  { id:'mixto',       icon:'⚡', name:'Sin Fronteras',       desc:'Completa una ronda del Modo Mixto',         cat:'plataforma'},
+];
+
+// ── TEMAS DE COLOR ───────────────────────────────────────────────
+const THEMES = [
+  { id:'default', name:'Océano profundo', level:1,  icon:'🌊', desc:'El tema base. Azules nocturnos y acentos celestes. Siempre disponible.', filter:'' },
+  { id:'slate',   name:'Monocromático',   level:5,  icon:'⬜', desc:'Sin color. Solo grises. Minimalismo total para los que se concentran.', filter:'grayscale(1)' },
+  { id:'forest',  name:'Bosque oscuro',   level:8,  icon:'🌿', desc:'Verdes profundos como la selva de noche. Orgánico y tranquilo.', filter:'sepia(0.3) hue-rotate(80deg) saturate(2.5)' },
+  { id:'crimson', name:'Crimson',         level:12, icon:'🔥', desc:'Rojos intensos para los que no le temen al desafío. Dominante.', filter:'sepia(0.5) hue-rotate(310deg) saturate(3)' },
+  { id:'void',    name:'Vacío estelar',   level:17, icon:'🌌', desc:'Púrpuras oscuros como el espacio exterior. Solo para maestros.', filter:'hue-rotate(220deg) saturate(1.3) brightness(0.95)' },
+  { id:'gold',    name:'Leyenda dorada',  level:25, icon:'👑', desc:'Ámbar y oro para los que llegaron al tope. El símbolo del logro máximo.', filter:'sepia(0.8) saturate(2) brightness(0.9)' },
+];
+
+const getActiveTheme  = (userId) => localStorage.getItem(`cq_theme_${userId}`) || 'default';
+const setActiveTheme  = (userId, id) => localStorage.setItem(`cq_theme_${userId}`, id);
+
+function applyThemeCSS(themeId) {
+  let el = document.getElementById('cq-theme-style');
+  if (!el) { el = document.createElement('style'); el.id = 'cq-theme-style'; document.head.appendChild(el); }
+  const theme = THEMES.find(t => t.id === themeId);
+  el.textContent = (theme && theme.filter) ? `html { filter: ${theme.filter}; }` : '';
+}
+
+// ── CURSOR PACKS ─────────────────────────────────────────────────
+const CURSOR_PACKS = [
+  {
+    id: 'default', name: 'Predeterminado', level: 1, icon: '🖱️',
+    desc: 'El cursor estándar del sistema.',
+    normal: null, pointer: null,
+  },
+  {
+    id: 'embossed', name: 'Embossed', level: 3, icon: '🪨',
+    desc: 'Estilo tallado en piedra. Clásico y elegante.',
+    normal:  'assets/cursors/embossed/Embossed.cur',
+    pointer: 'assets/cursors/embossed/Embossed Link Select.cur',
+  },
+  {
+    id: 'ghostglow', name: 'Ghost Glow', level: 6, icon: '👻',
+    desc: 'Un cursor fantasmal con resplandor tenue.',
+    normal:  'assets/cursors/ghostglow/GhostGlow.cur',
+    pointer: 'assets/cursors/ghostglow/GhostGlow - link select.cur',
+  },
+  {
+    id: 'redglow', name: 'Red Glow', level: 9, icon: '🔴',
+    desc: 'Resplandor rojo intenso. Para los que juegan con fuego.',
+    normal:  'assets/cursors/redglow/RedGlow.cur',
+    pointer: 'assets/cursors/redglow/RedGlow - link select.cur',
+  },
+  {
+    id: 'black-redglow', name: 'Black & Red', level: 12, icon: '🖤',
+    desc: 'Negro con destellos rojos. Oscuro y poderoso.',
+    normal:  'assets/cursors/black-redglow/__normal__.cur',
+    pointer: 'assets/cursors/black-redglow/__pointer__.cur',
+  },
+  {
+    id: 'fate-hand', name: 'Fate Hand', level: 15, icon: '🤚',
+    desc: 'Una mano animada del destino. Misterioso y único.',
+    normal:  'assets/cursors/fate-hand/__normal__.cur',
+    pointer: 'assets/cursors/fate-hand/__pointer__.cur',
+  },
+  {
+    id: 'silksong-stylized', name: 'Silksong', level: 18, icon: '🐛',
+    desc: 'Inspirado en Hollow Knight: Silksong. El set más completo.',
+    normal:  'assets/cursors/silksong-stylized/SilksongNormalCursor.cur',
+    pointer: 'assets/cursors/silksong-stylized/SilksongLinkCursor.cur',
+  },
+  {
+    id: 'oneshotcurtheme', name: 'Oneshot', level: 21, icon: '🌟',
+    desc: 'Temática del juego Oneshot. Para verdaderos fans de los RPG.',
+    normal:  'assets/cursors/oneshotcurtheme/__normal__.cur',
+    pointer: 'assets/cursors/oneshotcurtheme/__pointer__.cur',
+  },
+  {
+    id: 'valda-s-sword', name: "Valda's Sword", level: 25, icon: '⚔️',
+    desc: 'Una espada legendaria como cursor. Solo para los más dedicados.',
+    normal:  "assets/cursors/valda-s-sword/__normal__.cur",
+    pointer: "assets/cursors/valda-s-sword/__pointer__.cur",
+  },
+];
+
+const getActiveCursor = (userId) => localStorage.getItem(`cq_cursor_${userId}`) || 'default';
+const setActiveCursor = (userId, packId) => localStorage.setItem(`cq_cursor_${userId}`, packId);
+
+function applyCursorCSS(packId) {
+  let el = document.getElementById('cq-cursor-style');
+  if (!el) { el = document.createElement('style'); el.id = 'cq-cursor-style'; document.head.appendChild(el); }
+  const pack = CURSOR_PACKS.find(p => p.id === packId);
+  if (!pack || !pack.normal) {
+    el.textContent = '';
+    return;
+  }
+  el.textContent = `
+    *, *::before, *::after { cursor: url('${pack.normal}'), auto !important; }
+    a, button, [role="button"], input[type="submit"], input[type="button"], select,
+    .cursor-pointer, [style*="cursor:pointer"], [style*="cursor: pointer"] {
+      cursor: url('${pack.pointer || pack.normal}'), pointer !important;
+    }
+  `;
+}
+
+// ── USUARIOS ──────────────────────────────────────────────────────
+const getUsers = () => { try{return JSON.parse(localStorage.getItem('cq_users'))||[];}catch(e){return[];} };
+const saveUsers = (u) => localStorage.setItem('cq_users',JSON.stringify(u));
+const createOrGetUser = (name) => {
+  const t=name.trim(); if(!t) return null;
+  const users=getUsers(); const ex=users.find(u=>u.name.toLowerCase()===t.toLowerCase());
+  if(ex) return ex;
+  const user={id:Date.now().toString(),name:t,createdAt:Date.now()};
+  users.push(user); saveUsers(users); return user;
+};
+const deleteUserData = (userId) => {
+  localStorage.removeItem(`cq_stats_${userId}`);
+  localStorage.removeItem(`cq_xp_${userId}`);
+  localStorage.removeItem(`cq_points_${userId}`);
+  saveUsers(getUsers().filter(u=>u.id!==userId));
+};
+
+// ── STATS ─────────────────────────────────────────────────────────
+const emptyStats = () => ({total:0,correct:0,wrong:0,sessions:[],byCat:{},byDif:{facil:{a:0,c:0},medio:{a:0,c:0},dificil:{a:0,c:0},extremo:{a:0,c:0}},bySubject:{}});
+const loadStats = (userId) => { const k=userId?`cq_stats_${userId}`:'cq_stats'; try{const s=JSON.parse(localStorage.getItem(k));return s||emptyStats();}catch(e){return emptyStats();} };
+const getPoints = (userId) => parseInt(localStorage.getItem(`cq_points_${userId}`)||'0');
+const addPoints = (userId,pts) => { if(!userId||!pts) return; localStorage.setItem(`cq_points_${userId}`,getPoints(userId)+pts); };
+const saveRound = ({topic,difficulty,answered,correct,wrong,xp,stars,startTs,userId,subject,extra={}}) => {
+  const key=userId?`cq_stats_${userId}`:'cq_stats';
+  const stats=loadStats(userId);
+  const durSecs=Math.round((Date.now()-startTs)/1000);
+  stats.total=(stats.total||0)+answered; stats.correct=(stats.correct||0)+correct; stats.wrong=(stats.wrong||0)+wrong;
+  if(!stats.byCat[topic]) stats.byCat[topic]={a:0,c:0};
+  if(!stats.byDif[difficulty]) stats.byDif[difficulty]={a:0,c:0};
+  stats.byCat[topic].a+=answered; stats.byCat[topic].c+=correct;
+  stats.byDif[difficulty].a+=answered; stats.byDif[difficulty].c+=correct;
+  if(subject) { if(!stats.bySubject[subject]) stats.bySubject[subject]={a:0,c:0}; stats.bySubject[subject].a+=answered; stats.bySubject[subject].c+=correct; }
+  stats.sessions=stats.sessions||[];
+  stats.sessions.unshift({ts:startTs,date:new Date(startTs).toLocaleDateString('es-ES',{day:'2-digit',month:'2-digit',year:'numeric'}),time:new Date(startTs).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}),durSecs,topic,difficulty,answered,correct,wrong,xp,stars,subject,...extra});
+  if(stats.sessions.length>100) stats.sessions=stats.sessions.slice(0,100);
+  localStorage.setItem(key,JSON.stringify(stats));
+  addPoints(userId,xp);
+};
+
+// ── XP / NIVEL ────────────────────────────────────────────────────
+const calculateXP = (difficulty) => 10*({facil:1,medio:2,dificil:3}[difficulty]||1);
+const addXP = (xp,userId) => { const k=userId?`cq_xp_${userId}`:'chemquest_xp'; localStorage.setItem(k,parseInt(localStorage.getItem(k)||'0')+xp); };
+const XP_BASE=300, XP_FACTOR=2.25;
+const xpToReachLevel = (lvl) => { let total=0; for(let i=1;i<lvl;i++) total+=Math.round(XP_BASE*Math.pow(XP_FACTOR,i-1)); return total; };
+const getLevel = (userId) => { const k=userId?`cq_xp_${userId}`:'chemquest_xp'; const xp=parseInt(localStorage.getItem(k)||'0'); let lvl=1; while(xp>=xpToReachLevel(lvl+1)) lvl++; return lvl; };
+const xpForNextLevel = (userId) => { const lvl=getLevel(userId); return xpToReachLevel(lvl+1)-xpToReachLevel(lvl); };
+const xpIntoCurrentLevel = (userId) => { const k=userId?`cq_xp_${userId}`:'chemquest_xp'; const xp=parseInt(localStorage.getItem(k)||'0'); return xp-xpToReachLevel(getLevel(userId)); };
+const getXP = (userId) => { const k=userId?`cq_xp_${userId}`:'chemquest_xp'; return parseInt(localStorage.getItem(k)||'0'); };
+
+// ── LOGROS: evaluar ───────────────────────────────────────────────
+const getUnlockedAchievements = (userId) => { try{return JSON.parse(localStorage.getItem(`cq_ach_${userId}`))||[];}catch(e){return[];} };
+const checkAndUnlockAchievements = (userId) => {
+  if(!userId||userId==='__prof__') return [];
+  const stats=loadStats(userId); const xp=getXP(userId); const level=getLevel(userId);
+  const sessions=stats.sessions||[]; const kCorrect=(stats.byCat?.caballero?.c||0);
+  const subjects=Object.keys(stats.bySubject||{}).filter(s=>(stats.bySubject[s].a||0)>0);
+  const checks = {
+    first_quiz:  sessions.length>0,
+    perfect:     sessions.some(s=>s.correct>=10&&!s.mode),
+    veteran:     sessions.filter(s=>!s.mode).length>=10,
+    level5:      level>=5, level10: level>=10, level20: level>=20,
+    knight10:    kCorrect>=10, knight50: kCorrect>=50,
+    multi:       subjects.length>=2,
+    mixto:       sessions.some(s=>s.subject==='mixto'),
+  };
+  const already=getUnlockedAchievements(userId);
+  const newOnes=[];
+  ACHIEVEMENTS_DEF.forEach(a => { if(checks[a.id]&&!already.includes(a.id)) newOnes.push(a.id); });
+  if(newOnes.length) {
+    const updated=[...already,...newOnes];
+    localStorage.setItem(`cq_ach_${userId}`,JSON.stringify(updated));
+  }
+  return newOnes;
+};
+
+// ── HELPERS ───────────────────────────────────────────────────────
+const pct = (c,a) => a>0?Math.round((c/a)*100):0;
+const fmtDur = (s) => s<60?s+'s':Math.floor(s/60)+'m '+(s%60)+'s';
+const shuffleOptions = (q) => { const s=[...q.ops].sort(()=>Math.random()-0.5); return {...q,ops:s,ans:s.indexOf(q.ops[q.ans])}; };
+const CAT_LABELS_FALLBACK = {simbolos:'Símbolos',grupos:'Grupos',propiedades:'Propiedades',adivina:'Adivina',caballero:'Caballero'};
+const DIF_LABELS = {facil:'⭐ Fácil',medio:'⭐⭐ Medio',dificil:'⭐⭐⭐ Difícil',extremo:'💀 Extremo'};
+
+// ── COMPONENTE PRINCIPAL ──────────────────────────────────────────
+function App() {
+  const [screen, setScreen]       = useState('platform');
+  const [activeMateria, setActiveMateria] = useState(null);  // materia object or null for mixto
+  const [isMixto, setIsMixto]     = useState(false);
+
+  // Quiz state
+  const [quizStep, setQuizStep]   = useState(0);
+  const [selectedTopic, setSelectedTopic]       = useState(null);
+  const [selectedDifficulty, setSelectedDifficulty] = useState(null);
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  const [lives, setLives]         = useState(3);
+  const [score, setScore]         = useState(0);
+  const [xpGained, setXpGained]   = useState(0);
+  const [quizQuestions, setQuizQuestions] = useState([]);
+  const [showFeedback, setShowFeedback]   = useState(false);
+  const [feedbackText, setFeedbackText]   = useState('');
+  const [feedbackType, setFeedbackType]   = useState('');
+  const [timeLeft, setTimeLeft]   = useState(0);
+  const [quizStreak, setQuizStreak] = useState(0);
+  const [streakBonus, setStreakBonus] = useState(0);
+  const timerRef    = useRef(null);
+  const wrongRef    = useRef(0);
+  const answeredRef = useRef(0);
+  const startTsRef  = useRef(0);
+  const sessionSavedRef = useRef(false);
+  const quizStreakRef = useRef(0);
+
+  // Table state
+  const [selectedElement, setSelectedElement] = useState(null);
+  const [searchTerm, setSearchTerm]           = useState('');
+
+  // Knowledge state
+  const [selectedKnowledge, setSelectedKnowledge] = useState(null);
+  const [knowledgeSearchTerm, setKnowledgeSearchTerm] = useState('');
+
+  // Knight state
+  const [kStep,setKStep]         = useState('dif');
+  const [kDif,setKDif]           = useState(null);
+  const [kHP,setKHP]             = useState(0);
+  const [kMaxHP,setKMaxHP]       = useState(0);
+  const [kQPool,setKQPool]       = useState([]);
+  const [kQIdx,setKQIdx]         = useState(0);
+  const [kScore,setKScore]       = useState(0);
+  const [kStreak,setKStreak]     = useState(0);
+  const [kInv,setKInv]           = useState([]);
+  const [kShield,setKShield]     = useState(false);
+  const [kHalf,setKHalf]         = useState(false);
+  const [kLightOps,setKLightOps] = useState(null);
+  const [kHintText,setKHintText] = useState('');
+  const [kOffer,setKOffer]       = useState(null);
+  const [kFbk,setKFbk]           = useState(null);
+  const [kTL,setKTL]             = useState(0);
+  const [kFlash,setKFlash]       = useState('');
+  const [kDropMode,setKDropMode] = useState(false);
+  const [kNextAction,setKNextAction] = useState(null);
+  const kTimerRef     = useRef(null);
+  const kBusyRef      = useRef(false);
+  const kNextParamsRef= useRef(null);
+  const kStartTsRef   = useRef(0);
+  const kWrongRef     = useRef(0);
+  const kXpRef        = useRef(0);
+  const kSavedRef     = useRef(false);
+
+  // ── Session tracking refs ──
+  const sessionStartRef     = useRef(0);
+  const inactivityTimerRef  = useRef(null);
+  const currentUserRef      = useRef(null);
+
+  // Backlog state
+  const [backlogUnlocked, setBacklogUnlocked] = useState(false);
+  const [backlogPwd, setBacklogPwd]           = useState('');
+  const [backlogPwdError, setBacklogPwdError] = useState(false);
+  const [profViewUser, setProfViewUser]       = useState(null);
+  const [collectionTab, setCollectionTab]     = useState('temas');
+  const [collectionWinMsg, setCollectionWinMsg] = useState('');
+
+  // User / auth state
+  const [currentUser, setCurrentUser] = useState(null);
+  const [loginInput, setLoginInput]   = useState('');
+  const [lastUser, setLastUser]       = useState(() => {
+    try { const id=localStorage.getItem('cq_last_user'); if(!id) return null; return (JSON.parse(localStorage.getItem('cq_users')||'[]')).find(u=>u.id===id)||null; } catch(e){return null;}
+  });
+  const [askLastUser, setAskLastUser] = useState(true);
+
+  // Achievement popup
+  const [newAchievements, setNewAchievements] = useState([]);
+
+  // Firebase state
+  const [fbStatus, setFbStatus]           = useState(fbConfigured()?'connecting':'disabled');
+  const [fbTeacherAuth, setFbTeacherAuth] = useState(false);
+  const [fbAllUsers, setFbAllUsers]       = useState([]);
+  const [fbLoadingUsers, setFbLoadingUsers] = useState(false);
+  const [fbPendingCount, setFbPendingCount] = useState(0);
+  const [myRedemptions, setMyRedemptions] = useState([]);
+  const [verifiedBal, setVerifiedBal]     = useState(null);
+  const [rewardMsg, setRewardMsg]         = useState('');
+  const [sessionTimedOut, setSessionTimedOut] = useState(false);
+
+  // ── Sets desbloqueados (controlado por el profesor) ──
+  // null = sin configurar (muestra todo), {} o {key:bool} = configurado
+  const [unlockedSets, setUnlockedSets]   = useState(null);
+
+  useEffect(() => { fbOnReady=(status)=>setFbStatus(status); if(fbIsReady) setFbStatus('synced'); }, []);
+
+  // Cargar unlockedSets desde Firestore cuando Firebase esté listo
+  useEffect(() => {
+    if (fbStatus==='synced' && typeof fbDb!=='undefined' && fbDb && typeof fbUid!=='undefined' && fbUid) {
+      fbDb.collection('users').doc(fbUid).get()
+        .then(function(doc){
+          if (doc.exists) {
+            var d = doc.data();
+            if (d.unlockedSets !== undefined) setUnlockedSets(d.unlockedSets);
+          }
+        })
+        .catch(function(){});
+    }
+  }, [fbStatus]);
+
+  useEffect(() => {
+    if(currentUser?.name) {
+      localStorage.setItem('cq_active_user_name',currentUser.name);
+      if(currentUser.id!=='__prof__') localStorage.setItem('cq_last_user',currentUser.id);
+    }
+  }, [currentUser]);
+
+  const loginUser = (u) => {
+    setCurrentUser(u); setAskLastUser(false); setLastUser(u);
+    applyCursorCSS(getActiveCursor(u.id));
+    applyThemeCSS(getActiveTheme(u.id));
+  };
+
+  // ── Save quiz session ──
+  useEffect(() => {
+    if(quizStep===4&&!sessionSavedRef.current&&selectedTopic) {
+      sessionSavedRef.current=true;
+      const stars=score>=8?3:score>=5?2:1;
+      const sessionData={topic:selectedTopic,difficulty:selectedDifficulty,answered:answeredRef.current,correct:score,wrong:wrongRef.current,xp:xpGained,stars,startTs:startTsRef.current,userId:currentUser?.id,subject:activeMateria?.id||'mixto'};
+      saveRound(sessionData); fbSaveSession(sessionData);
+      const unlocked=checkAndUnlockAchievements(currentUser?.id);
+      if(unlocked.length) setNewAchievements(ACHIEVEMENTS_DEF.filter(a=>unlocked.includes(a.id)));
+    }
+  }, [quizStep]);
+
+  // ── Session tracking ──
+  useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
+
+  const saveLoginSession = (reason) => {
+    const u = currentUserRef.current;
+    if (!u || u.id === '__prof__' || !sessionStartRef.current) return;
+    const durSecs = Math.round((Date.now() - sessionStartRef.current) / 1000);
+    fbSaveLoginSession({ name: u.name, startTs: sessionStartRef.current, durSecs, reason });
+    sessionStartRef.current = 0;
+  };
+
+  const handleLogout = () => {
+    saveLoginSession('manual');
+    clearTimeout(inactivityTimerRef.current);
+    sessionStartRef.current = 0;
+    setCurrentUser(null); setAskLastUser(true); setScreen('platform'); setActiveMateria(null);
+  };
+
+  const INACTIVITY_MS = 5 * 60 * 1000;
+  useEffect(() => {
+    if (!currentUser || currentUser.id === '__prof__') return;
+    sessionStartRef.current = Date.now();
+    const resetTimer = () => {
+      clearTimeout(inactivityTimerRef.current);
+      inactivityTimerRef.current = setTimeout(() => {
+        saveLoginSession('inactivity');
+        setSessionTimedOut(true);
+      }, INACTIVITY_MS);
+    };
+    const EVENTS = ['mousemove','mousedown','keydown','touchstart','click'];
+    EVENTS.forEach(e => document.addEventListener(e, resetTimer, { passive: true }));
+    resetTimer();
+    return () => {
+      EVENTS.forEach(e => document.removeEventListener(e, resetTimer));
+      clearTimeout(inactivityTimerRef.current);
+    };
+  }, [currentUser?.id]);
+
+  // ── Quiz helpers ──
+  const resetQuiz = () => { clearInterval(timerRef.current); setShowFeedback(false); setFeedbackText(''); setFeedbackType(''); setQuizStep(0); setCurrentQuestionIndex(0); setLives(3); setScore(0); setXpGained(0); setSelectedTopic(null); setSelectedDifficulty(null); setQuizStreak(0); setStreakBonus(0); quizStreakRef.current=0; };
+  const startQuiz = (topic, difficulty) => {
+    const pool = activeMateria?.questions || [];
+    const filtered = topic==='mezcla' ? pool.filter(q=>q.dif===difficulty) : pool.filter(q=>q.cat===topic&&q.dif===difficulty);
+    const shuffled = filtered.sort(()=>0.5-Math.random()).slice(0,10).map(shuffleOptions);
+    setQuizQuestions(shuffled); setSelectedTopic(topic); setSelectedDifficulty(difficulty);
+    setQuizStep(3); setCurrentQuestionIndex(0); setLives(3); setScore(0); setXpGained(0);
+    setShowFeedback(false); setFeedbackText(''); setFeedbackType('');
+    wrongRef.current=0; answeredRef.current=0; startTsRef.current=Date.now(); sessionSavedRef.current=false;
+    setTimeLeft({facil:40,medio:25,dificil:15}[difficulty]);
+  };
+  useEffect(() => {
+    if(quizStep!==3||!selectedDifficulty) return;
+    timerRef.current=setInterval(()=>{ setTimeLeft(prev=>{ if(prev<=1){handleWrongAnswer();return({facil:40,medio:25,dificil:15})[selectedDifficulty];} return prev-1; }); },1000);
+    return ()=>clearInterval(timerRef.current);
+  }, [quizStep, selectedDifficulty, currentQuestionIndex]);
+  const STREAK_BONUS_XP=50, STREAK_BONUS_AT=5;
+  const handleCorrectAnswer = () => {
+    clearInterval(timerRef.current); answeredRef.current++;
+    const xp=calculateXP(selectedDifficulty);
+    const newStreak=quizStreakRef.current+1;
+    quizStreakRef.current=newStreak; setQuizStreak(newStreak);
+    let bonus=0;
+    if(newStreak>0&&newStreak%STREAK_BONUS_AT===0){ bonus=STREAK_BONUS_XP; setStreakBonus(prev=>prev+bonus); }
+    const totalXP=xp+bonus;
+    setXpGained(prev=>prev+totalXP); addXP(totalXP,currentUser?.id); setScore(prev=>prev+1);
+    const bonusMsg=bonus>0?` 🔥 ¡Racha de ${newStreak}! +${bonus} XP extra`:'';
+    setFeedbackText('¡Correcto! '+quizQuestions[currentQuestionIndex].exp+bonusMsg);
+    setFeedbackType('correct'); setShowFeedback(true);
+  };
+  const handleWrongAnswer = () => {
+    clearInterval(timerRef.current); answeredRef.current++; wrongRef.current++;
+    quizStreakRef.current=0; setQuizStreak(0);
+    setLives(prev=>prev-1); setFeedbackText('Incorrecto. '+quizQuestions[currentQuestionIndex].exp); setFeedbackType('incorrect'); setShowFeedback(true);
+  };
+  const advanceQuiz = () => { if(currentQuestionIndex>=quizQuestions.length-1||lives<=0){setQuizStep(4);}else{setCurrentQuestionIndex(prev=>prev+1);setShowFeedback(false);setFeedbackText('');setFeedbackType('');setTimeLeft({facil:40,medio:25,dificil:15}[selectedDifficulty]);} };
+
+  // ── Knight helpers ──
+  const getKnightPool = () => isMixto ? MATERIAS.flatMap(m=>m.questions) : (activeMateria?.questions||[]);
+  const startKnight = (dif) => {
+    clearInterval(kTimerRef.current); kBusyRef.current=false; kNextParamsRef.current=null; setKNextAction(null);
+    kStartTsRef.current=Date.now(); kWrongRef.current=0; kXpRef.current=0; kSavedRef.current=false;
+    const pool=shuffleQ(getKnightPool()).map(shuffleOptions);
+    const maxHP=KNIGHT_MAX_HP_MAP[dif];
+    setKDif(dif);setKHP(maxHP);setKMaxHP(maxHP);setKQPool(pool);setKQIdx(0);setKScore(0);setKStreak(0);
+    setKInv([]);setKShield(false);setKHalf(false);setKLightOps(null);setKHintText('');setKOffer(null);setKFbk(null);setKDropMode(false);setKFlash('');
+    setKTL(KNIGHT_TIMER_MAP[dif]); setKStep('game');
+  };
+  const saveKnightRound = (finalScore) => {
+    if(kSavedRef.current) return; kSavedRef.current=true;
+    const answered=finalScore+kWrongRef.current;
+    const sessionData={topic:'caballero',difficulty:kDif,answered,correct:finalScore,wrong:kWrongRef.current,xp:kXpRef.current,stars:0,startTs:kStartTsRef.current,userId:currentUser?.id,subject:isMixto?'mixto':(activeMateria?.id||'desconocido'),extra:{mode:'knight',maxScore:finalScore}};
+    saveRound(sessionData); fbSaveSession(sessionData);
+    const unlocked=checkAndUnlockAchievements(currentUser?.id);
+    if(unlocked.length) setNewAchievements(ACHIEVEMENTS_DEF.filter(a=>unlocked.includes(a.id)));
+  };
+  useEffect(()=>{ if(screen!=='knight'||kStep!=='game') return; if(kTL===0&&!kFbk&&!kOffer){handleKnightWrong(true);} },[kTL]);
+  const handleKnightCorrect = () => {
+    if(kBusyRef.current) return; kBusyRef.current=true; clearInterval(kTimerRef.current);
+    const ns=kScore+1,nstr=kStreak+1; setKScore(ns);setKStreak(nstr);
+    const xpGain=calculateXP(kDif==='extremo'?'dificil':kDif);
+    const kBonus=(nstr>0&&nstr%5===0)?STREAK_BONUS_XP:0;
+    addXP(xpGain+kBonus,currentUser?.id); kXpRef.current+=xpGain+kBonus;
+    if(nstr>0&&nstr%5===0){kNextParamsRef.current={offered:rollKnightItem()};setKNextAction('offer');}
+    else{kNextParamsRef.current={score:ns,streak:nstr,inv:kInv,half:kHalf,hp:kHP,maxHP:kMaxHP};setKNextAction('next');}
+    const bonusMsg=kBonus>0?` 🔥 ¡Racha de ${nstr}! +${kBonus} XP extra`:'';
+    setKFbk({text:'¡Correcto! '+kQPool[kQIdx].exp+bonusMsg,type:'correct'});
+  };
+  const handleKnightWrong = (isTimeout=false) => {
+    if(kBusyRef.current) return; kBusyRef.current=true; clearInterval(kTimerRef.current);
+    if(kShield){setKShield(false);setKFlash('shield');kNextParamsRef.current={score:kScore,streak:0,inv:kInv,half:kHalf,hp:kHP,maxHP:kMaxHP};setKNextAction('next');setKFbk({text:(isTimeout?'⏱ Tiempo — ':'❌ ')+'🛡️ ¡Escudo activado! '+kQPool[kQIdx].exp,type:'shield'});return;}
+    const newHP=kHP-1; kWrongRef.current++; setKFlash('hit'); setKFbk({text:(isTimeout?'⏱ ¡Tiempo agotado! — ':'❌ Incorrecto — ')+kQPool[kQIdx].exp,type:'incorrect'});
+    if(newHP<=0){setKHP(0);kNextParamsRef.current=null;setKNextAction('over');}
+    else{kNextParamsRef.current={score:kScore,streak:0,inv:kInv,half:kHalf,hp:newHP,maxHP:kMaxHP};setKNextAction('next');}
+  };
+  const advanceKnightQ = (ns,nstr,inv,half,hp,maxHP) => {
+    clearInterval(kTimerRef.current); setKLightOps(null);setKHintText('');
+    const ni=kQIdx+1; const pool=ni>=kQPool.length?shuffleQ(kQPool).map(shuffleOptions):kQPool; const ri=ni>=kQPool.length?0:ni;
+    setKQPool(pool);setKQIdx(ri);setKStreak(nstr);setKScore(ns);setKInv(inv);setKHalf(half);setKHP(hp);setKMaxHP(maxHP);
+    setKTL(KNIGHT_TIMER_MAP[kDif]); kBusyRef.current=false; setKFbk(null);
+  };
+  const doKnightNext = () => {
+    const action=kNextAction; const params=kNextParamsRef.current;
+    setKFbk(null); setKFlash(''); setKNextAction(null); kNextParamsRef.current=null;
+    if(action==='over'){saveKnightRound(kScore);setKStep('over');return;}
+    if(action==='offer'){const {offered}=params;setKOffer(offered);return;}
+    if(action==='next'){const{score:ns,streak:nstr,inv,half,hp,maxHP}=params;advanceKnightQ(ns,nstr,inv,half,hp,maxHP);}
+  };
+  const acceptKnightOffer = () => { if(kInv.length<5){setKInv(prev=>[...prev,kOffer]);setKOffer(null);const p=kNextParamsRef.current||{score:kScore,streak:kStreak,inv:[...kInv,kOffer],half:kHalf,hp:kHP,maxHP:kMaxHP};advanceKnightQ(p.score,p.streak,p.inv,p.half,p.hp,p.maxHP);}else{setKDropMode(true);} };
+  const declineKnightOffer = () => { setKOffer(null);setKDropMode(false);const p=kNextParamsRef.current||{score:kScore,streak:kStreak,inv:kInv,half:kHalf,hp:kHP,maxHP:kMaxHP};advanceKnightQ(p.score,p.streak,p.inv,p.half,p.hp,p.maxHP); };
+  const dropAndAcceptKnightOffer = (i) => { const ni=[...kInv];ni[i]=kOffer;setKInv(ni);setKOffer(null);setKDropMode(false);const p=kNextParamsRef.current||{score:kScore,streak:kStreak,inv:ni,half:kHalf,hp:kHP,maxHP:kMaxHP};advanceKnightQ(p.score,p.streak,ni,p.half,p.hp,p.maxHP); };
+  const useKnightItem = (i) => {
+    const item=kInv[i]; const newInv=kInv.filter((_,idx)=>idx!==i);
+    if(item==='apple'){if(kHalf){setKHP(prev=>Math.min(prev+1,kMaxHP));setKHalf(false);setKInv(newInv);}else{setKHalf(true);setKInv(newInv);}return;}
+    if(item==='potion'){setKHP(prev=>Math.min(prev+1,kMaxHP));setKInv(newInv);return;}
+    if(item==='shield'){setKShield(true);setKInv(newInv);return;}
+    if(item==='sword'){if(kBusyRef.current)return;kBusyRef.current=true;clearInterval(kTimerRef.current);kNextParamsRef.current={score:kScore,streak:kStreak,inv:newInv,half:kHalf,hp:kHP,maxHP:kMaxHP};setKNextAction('next');setKFbk({text:'⚔️ ¡Pregunta saltada!',type:'correct'});setKInv(newInv);kBusyRef.current=false;return;}
+    if(item==='lightning'){const q=kQPool[kQIdx];const wi=q.ops.map((_,i)=>i).filter(i=>i!==q.ans);const toElim=wi.sort(()=>Math.random()-0.5).slice(0,2);setKLightOps(new Set(toElim));setKInv(newInv);return;}
+    if(item==='scroll'){setKHintText(kQPool[kQIdx].exp);setKInv(newInv);return;}
+    if(item==='gem'){setKMaxHP(prev=>prev+1);setKHP(prev=>Math.min(prev+1,kMaxHP+1));setKInv(newInv);return;}
+  };
+  useEffect(()=>{
+    if(screen!=='knight'||kStep!=='game'||kFbk||kOffer) return;
+    kTimerRef.current=setInterval(()=>setKTL(prev=>{if(prev<=1){clearInterval(kTimerRef.current);return 0;}return prev-1;}),1000);
+    return ()=>clearInterval(kTimerRef.current);
+  },[screen,kStep,kQIdx,kFbk,kOffer]);
+
+  // ─────────────────────────────────────────────────────────────────
+  // ACHIEVEMENT POPUP
+  // ─────────────────────────────────────────────────────────────────
+  if(newAchievements.length>0) {
+    const ach=newAchievements[0];
+    return (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.8)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:9999}}>
+        <div style={{background:'linear-gradient(135deg,#1e293b,#0f172a)',border:'2px solid #fbbf24',borderRadius:20,padding:40,textAlign:'center',maxWidth:360,animation:'slideUp 0.4s ease-out'}}>
+          <div style={{fontSize:'4rem',marginBottom:12}}>{ach.icon}</div>
+          <p style={{color:'#fbbf24',fontWeight:'bold',fontSize:'0.85rem',letterSpacing:'0.1em',marginBottom:6}}>¡LOGRO DESBLOQUEADO!</p>
+          <h2 style={{fontSize:'1.6rem',marginBottom:8}}>{ach.name}</h2>
+          <p style={{color:'#94a3b8',marginBottom:28}}>{ach.desc}</p>
+          <button onClick={()=>setNewAchievements(prev=>prev.slice(1))} style={{padding:'12px 32px',background:'linear-gradient(135deg,#fbbf24,#f59e0b)',color:'#000',borderRadius:10,fontWeight:'bold',fontSize:'1rem',border:'none',cursor:'pointer'}}>¡Genial!</button>
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // LOGIN
+  // ─────────────────────────────────────────────────────────────────
+  if(!currentUser) {
+    const users=getUsers();
+    if(lastUser&&askLastUser) return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)',display:'flex',alignItems:'center',justifyContent:'center',padding:20}}>
+        <div style={{maxWidth:400,width:'100%',textAlign:'center'}}>
+          <h1 style={{fontSize:'3rem',marginBottom:24,background:'linear-gradient(135deg,#60a5fa,#c084fc)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text'}}>⚡ EduQuest</h1>
+          <div style={{background:'#1e293b',borderRadius:20,padding:36,border:'1px solid #334155'}}>
+            <div style={{fontSize:'3.5rem',marginBottom:12}}>👋</div>
+            <p style={{fontSize:'1.3rem',fontWeight:'bold',color:'#e2e8f0',marginBottom:4}}>¡Hola! ¿Eres tú,</p>
+            <p style={{fontSize:'2rem',fontWeight:'bold',marginBottom:4,background:'linear-gradient(135deg,#fbbf24,#f59e0b)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text'}}>{lastUser.name}?</p>
+            <p style={{color:'#64748b',fontSize:'0.82rem',marginBottom:28}}>Nv. {getLevel(lastUser.id)} · {getXP(lastUser.id)} XP</p>
+            <div style={{display:'flex',gap:12}}>
+              <button onClick={()=>loginUser(lastUser)} style={{flex:1,padding:'14px',background:'linear-gradient(135deg,#3b82f6,#60a5fa)',border:'none',borderRadius:12,color:'white',fontWeight:'bold',fontSize:'1rem',cursor:'pointer'}}>✅ Sí, soy yo</button>
+              <button onClick={()=>setAskLastUser(false)} style={{flex:1,padding:'14px',background:'#334155',border:'none',borderRadius:12,color:'#94a3b8',fontWeight:'bold',fontSize:'1rem',cursor:'pointer'}}>❌ No soy yo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)',display:'flex',alignItems:'center',justifyContent:'center',padding:20}}>
+        <div style={{maxWidth:540,width:'100%'}}>
+          <h1 style={{fontSize:'3.5rem',fontWeight:'bold',textAlign:'center',marginBottom:6,background:'linear-gradient(135deg,#60a5fa,#c084fc)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text'}}>⚡ EduQuest</h1>
+          <p style={{textAlign:'center',color:'#a0aec0',marginBottom:40,fontSize:'1.1rem'}}>¿Quién eres?</p>
+          {users.length>0&&(
+            <div style={{marginBottom:24}}>
+              <p style={{color:'#64748b',fontSize:'0.78rem',marginBottom:14,textAlign:'center',letterSpacing:'0.08em',textTransform:'uppercase'}}>Selecciona tu perfil</p>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(130px,1fr))',gap:10}}>
+                {users.map(u=>(
+                  <button key={u.id} onClick={()=>loginUser(u)} style={{padding:'18px 10px',background:'#1e293b',border:'2px solid #334155',borderRadius:12,color:'white',cursor:'pointer',fontSize:'0.9rem',fontWeight:'bold',textAlign:'center'}} onMouseEnter={e=>{e.currentTarget.style.borderColor='#60a5fa';e.currentTarget.style.background='#1e3a8a';}} onMouseLeave={e=>{e.currentTarget.style.borderColor='#334155';e.currentTarget.style.background='#1e293b';}}>
+                    <div style={{fontSize:'1.8rem',marginBottom:6}}>👤</div>
+                    {u.name}
+                    <div style={{fontSize:'0.72rem',color:'#64748b',marginTop:4}}>Nv. {getLevel(u.id)}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div style={{background:'#1e293b',borderRadius:12,padding:24,border:'1px solid #334155'}}>
+            <p style={{color:'#94a3b8',fontSize:'0.9rem',marginBottom:12}}>{users.length>0?'O crea un perfil nuevo:':'Ingresa tu nombre para comenzar:'}</p>
+            <div style={{display:'flex',gap:10}}>
+              <input value={loginInput} onChange={e=>setLoginInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&loginInput.trim()){loginUser(createOrGetUser(loginInput));setLoginInput('');}}} placeholder="Tu nombre..." style={{flex:1,padding:'10px 14px',background:'#0f172a',border:'2px solid #334155',borderRadius:8,color:'white',fontSize:'1rem',outline:'none'}}/>
+              <button onClick={()=>{if(loginInput.trim()){loginUser(createOrGetUser(loginInput));setLoginInput('');}}} style={{padding:'10px 22px',background:'linear-gradient(135deg,#3b82f6,#60a5fa)',border:'none',borderRadius:8,color:'white',fontWeight:'bold',cursor:'pointer'}}>Entrar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // XP Badge (fixed, visible en todas las pantallas excepto login/backlog)
+  const showBadge = screen!=='backlog';
+  const badgeClickable = screen==='platform';
+  const XpBadge = showBadge ? (
+    <div style={{position:'fixed',top:16,right:16,background:'linear-gradient(135deg,#fbbf24,#f59e0b)',padding:'8px 14px',borderRadius:20,fontWeight:'bold',boxShadow:'0 4px 12px rgba(0,0,0,0.3)',zIndex:1000,display:'flex',alignItems:'center',gap:8,fontSize:'0.85rem'}}>
+      <span>👤 {currentUser.name}</span>
+      <span style={{color:'rgba(0,0,0,0.35)'}}>|</span>
+      <span
+        onClick={()=>badgeClickable&&setScreen('progression')}
+        style={{cursor:badgeClickable?'pointer':'default',display:'flex',alignItems:'center',gap:4,padding:badgeClickable?'2px 6px':'0',borderRadius:8,transition:'background 0.15s',background:badgeClickable?'rgba(0,0,0,0.08)':'none'}}
+        title={badgeClickable?'Ver progresión de niveles':undefined}
+      >
+        ⭐ Nv.{getLevel(currentUser.id)}
+        {badgeClickable&&<span style={{fontSize:'0.6rem',opacity:0.6}}>▲</span>}
+      </span>
+      <span style={{color:'rgba(0,0,0,0.35)'}}>|</span>
+      <span>🪙 {getPoints(currentUser.id)}</span>
+      <button onClick={handleLogout} style={{marginLeft:4,background:'rgba(0,0,0,0.2)',border:'none',borderRadius:6,color:'#000',cursor:'pointer',fontSize:'0.7rem',padding:'2px 7px',fontWeight:'bold'}}>✕</button>
+    </div>
+  ) : null;
+
+  // ─────────────────────────────────────────────────────────────────
+  // PLATFORM MENU
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='platform') {
+    const BG='linear-gradient(135deg,#0f172a 0%,#1a2a4a 100%)';
+    return (
+      <div style={{minHeight:'100vh',background:BG}}>
+        {XpBadge}
+        <div style={{textAlign:'center',padding:'60px 20px 40px'}}>
+          <h1 style={{fontSize:'3.5rem',fontWeight:'bold',marginBottom:8,background:'linear-gradient(135deg,#60a5fa,#c084fc)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text',animation:'bounce 2s infinite'}}>⚡ EduQuest</h1>
+          <p style={{fontSize:'1.2rem',color:'#a0aec0',marginBottom:48}}>Selecciona una materia para comenzar</p>
+
+          {/* Materias */}
+          <div style={{display:'flex',gap:20,justifyContent:'center',flexWrap:'wrap',marginBottom:32}}>
+            {MATERIAS.map(m=>(
+              <button key={m.id} onClick={()=>{setActiveMateria(m);setIsMixto(false);setScreen('subject');}}
+                style={{padding:'28px 40px',fontSize:'1.2rem',borderRadius:16,color:'white',fontWeight:'bold',minWidth:220,background:m.config.colorGrad,border:'none',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:8}}>
+                <span style={{fontSize:'2.5rem'}}>{m.config.icono}</span>
+                <span>{m.config.nombre}</span>
+                <span style={{fontSize:'0.8rem',opacity:0.8,fontWeight:'normal'}}>{m.config.descripcion}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Modo Mixto */}
+          <div style={{marginBottom:32}}>
+            <button onClick={()=>{setIsMixto(true);setActiveMateria(null);setScreen('knight');setKStep('dif');}}
+              style={{padding:'20px 40px',fontSize:'1.1rem',borderRadius:14,color:'white',fontWeight:'bold',minWidth:220,background:'linear-gradient(135deg,#7c3aed,#a855f7)',border:'2px solid #a855f7',cursor:'pointer'}}>
+              ⚡ Modo Caballero Mixto
+              <div style={{fontSize:'0.78rem',opacity:0.8,fontWeight:'normal',marginTop:4}}>Preguntas de todas las materias</div>
+            </button>
+          </div>
+
+          {/* Logros y Colección */}
+          <div style={{display:'flex',gap:14,justifyContent:'center',flexWrap:'wrap',marginBottom:32}}>
+            <button onClick={()=>setScreen('achievements')} style={{padding:'14px 28px',background:'#1e293b',border:'2px solid #334155',borderRadius:12,color:'white',cursor:'pointer',fontSize:'1rem'}}>🏆 Logros</button>
+            <button onClick={()=>setScreen('collection')} style={{padding:'14px 28px',background:'#1e293b',border:'2px solid #334155',borderRadius:12,color:'white',cursor:'pointer',fontSize:'1rem'}}>✨ Colección</button>
+          </div>
+
+          {fbStatus!=='disabled'&&<div style={{fontSize:'0.7rem',color:fbStatus==='synced'?'#34d399':fbStatus==='error'?'#f87171':'#94a3b8',marginBottom:24}}>{fbStatus==='synced'?'🟢 Conectado a la nube':fbStatus==='connecting'?'🟡 Conectando...':'🔴 Sin conexión a la nube'}</div>}
+
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // SUBJECT MENU
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='subject'&&activeMateria) {
+    const m=activeMateria; const cfg=m.config;
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{textAlign:'center',padding:'60px 20px 40px'}}>
+          <button onClick={()=>{setScreen('platform');setActiveMateria(null);}} style={{position:'absolute',top:20,left:20,background:'#1e293b',border:'1px solid #334155',color:'#94a3b8',borderRadius:8,padding:'8px 16px',cursor:'pointer',fontSize:'0.85rem'}}>← Volver</button>
+          <div style={{fontSize:'4rem',marginBottom:8}}>{cfg.icono}</div>
+          <h1 style={{fontSize:'2.5rem',fontWeight:'bold',marginBottom:8,background:cfg.colorGrad,WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text'}}>{cfg.nombre}</h1>
+          <p style={{color:'#a0aec0',marginBottom:48,fontSize:'1rem'}}>{cfg.descripcion}</p>
+          <div style={{display:'flex',gap:20,justifyContent:'center',flexWrap:'wrap'}}>
+            <button onClick={()=>{setQuizStep(0);setScreen('quiz');}} style={{padding:'20px 40px',fontSize:'1.1rem',borderRadius:12,color:'white',fontWeight:'bold',minWidth:200,background:'linear-gradient(135deg,#ef4444,#f87171)',border:'none',cursor:'pointer'}}>🧪 Quiz</button>
+            <button onClick={()=>{setSelectedKnowledge(null);setKnowledgeSearchTerm('');setScreen('knowledge');}} style={{padding:'20px 40px',fontSize:'1.1rem',borderRadius:12,color:'white',fontWeight:'bold',minWidth:200,background:cfg.colorGrad,border:'none',cursor:'pointer'}}>📚 Biblia del Saber</button>
+            {m.timeline?.length>0&&<button onClick={()=>setScreen('timeline')} style={{padding:'20px 40px',fontSize:'1.1rem',borderRadius:12,color:'white',fontWeight:'bold',minWidth:200,background:'linear-gradient(135deg,#0891b2,#06b6d4)',border:'none',cursor:'pointer'}}>⏳ Línea de Tiempo</button>}
+            <button onClick={()=>{setIsMixto(false);setKStep('dif');setScreen('knight');}} style={{padding:'20px 40px',fontSize:'1.1rem',borderRadius:12,color:'white',fontWeight:'bold',minWidth:200,background:'linear-gradient(135deg,#7c3aed,#a855f7)',border:'none',cursor:'pointer'}}>⚔️ Modo Caballero</button>
+            {cfg.hasTable&&<button onClick={()=>{setSearchTerm('');setSelectedElement(null);setScreen('table');}} style={{padding:'20px 40px',fontSize:'1.1rem',borderRadius:12,color:'white',fontWeight:'bold',minWidth:200,background:'linear-gradient(135deg,#3b82f6,#60a5fa)',border:'none',cursor:'pointer'}}>📊 Tabla Periódica</button>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // QUIZ (genérico, usa activeMateria.questions)
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='quiz') {
+    const catLabels = activeMateria?.config?.catLabels || CAT_LABELS_FALLBACK;
+    const questions = activeMateria?.questions || [];
+    const allCats   = [...new Set(questions.map(q=>q.cat))];
+    const isSetUnlocked = (cat) => !unlockedSets || unlockedSets[activeMateria.id+'_'+cat]===true;
+    const availCats = allCats; // siempre mostramos todas, pero bloqueadas visualmente
+
+    if(quizStep===0) return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{maxWidth:800,margin:'0 auto',padding:30}}>
+          <button onClick={()=>{resetQuiz();setScreen('subject');}} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:30,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',marginBottom:30,textAlign:'center',color:'#60a5fa'}}>Elige un Tema</h2>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(200px,1fr))',gap:15,margin:'30px 0'}}>
+            {availCats.map(cat=>{
+              const locked = !isSetUnlocked(cat);
+              return (
+                <button key={cat}
+                  onClick={()=>{ if(!locked){setSelectedTopic(cat);setQuizStep(1);} }}
+                  style={{padding:'18px 15px',background:locked?'#0f172a':'#1e293b',color:locked?'#475569':'#fff',fontSize:'1rem',border:`2px solid ${locked?'#1e3a5f':'#334155'}`,borderRadius:8,cursor:locked?'default':'pointer',fontWeight:'bold',opacity:locked?0.6:1,position:'relative'}}>
+                  {locked&&<span style={{position:'absolute',top:6,right:8,fontSize:'0.75rem'}}>🔒</span>}
+                  {catLabels[cat]||cat}
+                </button>
+              );
+            })}
+            {allCats.every(cat=>isSetUnlocked(cat))&&(
+              <button onClick={()=>{setSelectedTopic('mezcla');setQuizStep(1);}} style={{padding:'18px 15px',background:'linear-gradient(135deg,#7c3aed,#a855f7)',color:'#fff',fontSize:'1rem',border:'2px solid #a855f7',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>🎲 Mezcla</button>
+            )}
+          </div>
+          {allCats.some(cat=>!isSetUnlocked(cat))&&(
+            <p style={{textAlign:'center',color:'#475569',fontSize:'0.85rem',marginTop:10}}>🔒 Algunos temas aún no están disponibles. Tu profesor los irá habilitando.</p>
+          )}
+        </div>
+      </div>
+    );
+
+    if(quizStep===1) return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{maxWidth:800,margin:'0 auto',padding:30}}>
+          <button onClick={()=>setQuizStep(0)} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:30,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',marginBottom:30,textAlign:'center',color:'#60a5fa'}}>Elige Dificultad</h2>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:15}}>
+            {[{id:'facil',name:'⭐ Fácil',desc:'40 segundos'},{id:'medio',name:'⭐⭐ Medio',desc:'25 segundos'},{id:'dificil',name:'⭐⭐⭐ Difícil',desc:'15 segundos'}].map(d=>(
+              <button key={d.id} onClick={()=>startQuiz(selectedTopic,d.id)} style={{padding:20,background:'#1e293b',color:'#fff',border:'2px solid #334155',borderRadius:8,cursor:'pointer',fontWeight:'bold',fontSize:'1rem'}}>
+                {d.name}<br/><span style={{fontSize:'0.8rem',opacity:0.7}}>{d.desc}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+
+    if(quizStep===3&&quizQuestions.length>0&&currentQuestionIndex<quizQuestions.length) {
+      const cq=quizQuestions[currentQuestionIndex];
+      return (
+        <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+          {XpBadge}
+          <div style={{maxWidth:800,margin:'0 auto',padding:30}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:20,flexWrap:'wrap',gap:10}}>
+              <div style={{fontSize:'1.1rem',fontWeight:'bold'}}>❤️ Vidas: {lives} | Puntos: {score}</div>
+              <div style={{fontSize:'1rem',fontWeight:'bold',color:quizStreak>=3?'#fbbf24':'inherit'}}>
+                {quizStreak>=1?`🔥 Racha: ${quizStreak} (${STREAK_BONUS_AT-(quizStreak%STREAK_BONUS_AT)} para bono)`:' '}
+              </div>
+              <div style={{fontSize:'1.1rem',fontWeight:'bold'}}>Pregunta {currentQuestionIndex+1}/{quizQuestions.length}</div>
+              <button onClick={resetQuiz} style={{padding:'8px 18px',background:'linear-gradient(135deg,#f59e0b,#fbbf24)',color:'#0f172a',border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold',fontSize:'0.9rem'}}>🔄 Reiniciar</button>
+            </div>
+            <div style={{width:'100%',height:8,background:'#334155',borderRadius:4,marginBottom:20,overflow:'hidden'}}>
+              <div className="timer-fill" style={{width:`${(timeLeft/({facil:40,medio:25,dificil:15})[selectedDifficulty])*100}%`}}></div>
+            </div>
+            <div style={{background:'#1e293b',padding:30,borderRadius:12,marginBottom:20,borderLeft:'4px solid #60a5fa'}}>
+              <p style={{fontSize:'1.2rem',marginBottom:20,fontWeight:'bold'}}>{cq.q}</p>
+              {showFeedback&&(
+                <div style={{marginBottom:20}}>
+                  <div style={{padding:15,borderRadius:8,marginBottom:12,fontWeight:'bold',background:feedbackType==='correct'?'#10b98144':'#ef444444',border:`2px solid ${feedbackType==='correct'?'#10b981':'#ef4444'}`,color:feedbackType==='correct'?'#86efac':'#fca5a5'}}>{feedbackText}</div>
+                  <button onClick={advanceQuiz} style={{width:'100%',padding:'12px 0',borderRadius:8,background:feedbackType==='correct'?'linear-gradient(135deg,#10b981,#34d399)':'linear-gradient(135deg,#3b82f6,#60a5fa)',color:'white',border:'none',cursor:'pointer',fontWeight:'bold',fontSize:'1rem'}}>
+                    {currentQuestionIndex>=quizQuestions.length-1||lives<=0?'Ver resultados':'Siguiente →'}
+                  </button>
+                </div>
+              )}
+              {!showFeedback&&(
+                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}}>
+                  {cq.ops.map((op,i)=>(
+                    <button key={i} onClick={()=>i===cq.ans?handleCorrectAnswer():handleWrongAnswer()} style={{padding:15,background:'#0f172a',color:'#fff',border:'2px solid #334155',borderRadius:8,cursor:'pointer',fontWeight:'bold',fontSize:'0.95rem',textAlign:'left'}}>
+                      <span style={{color:'#60a5fa',marginRight:8}}>{['A','B','C','D'][i]}.</span>{op}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if(quizStep===4) {
+      const totalQs=quizQuestions.length||10;
+      const stars=score>=Math.ceil(totalQs*0.8)?3:score>=Math.ceil(totalQs*0.5)?2:1;
+      return (
+        <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+          {XpBadge}
+          <div style={{textAlign:'center',padding:'60px 20px'}}>
+            <h2 style={{fontSize:'2rem',marginBottom:20,color:'#60a5fa'}}>¡Quiz Completado!</h2>
+            <div style={{fontSize:'3rem',margin:'20px 0'}}>{stars===3?'⭐⭐⭐':stars===2?'⭐⭐':'⭐'}</div>
+            <p style={{fontSize:'1.5rem',margin:'20px 0'}}>Puntuación: {score}/{totalQs}</p>
+            <p style={{fontSize:'1.5rem',color:'#fbbf24',fontWeight:'bold',margin:'20px 0'}}>+{xpGained} XP ganados{streakBonus>0?` (incluye ${streakBonus} XP de racha 🔥)`:''}</p>
+            <p style={{fontSize:'1rem',color:'#a0aec0',margin:'20px 0'}}>Nivel actual: {getLevel(currentUser?.id)}</p>
+            <div style={{display:'flex',gap:14,justifyContent:'center',flexWrap:'wrap',marginTop:30}}>
+              <button onClick={()=>{resetQuiz();setQuizStep(0);}} style={{padding:'14px 32px',background:'linear-gradient(135deg,#3b82f6,#60a5fa)',color:'white',fontSize:'1rem',border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>Jugar de nuevo</button>
+              <button onClick={()=>{resetQuiz();setScreen('subject');}} style={{padding:'14px 32px',background:'#1e293b',color:'white',fontSize:'1rem',border:'1px solid #334155',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // TABLA PERIÓDICA (solo Química)
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='table') {
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{maxWidth:1400,margin:'0 auto',padding:20}}>
+          <button onClick={()=>setScreen('subject')} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:20,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',marginBottom:20,textAlign:'center',color:'#60a5fa'}}>Tabla Periódica Interactiva</h2>
+          <input type="text" placeholder="Buscar elemento..." value={searchTerm} onChange={e=>setSearchTerm(e.target.value)} style={{width:'100%',padding:12,background:'#1e293b',border:'2px solid #334155',borderRadius:8,color:'#fff',fontSize:'1rem',marginBottom:20}}/>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(18,1fr)',gap:4,marginBottom:30,overflowX:'auto',padding:10}}>
+            {QUIMICA_ELEMENTS.map(el=>(
+              <div key={el.n} onClick={()=>setSelectedElement(el)} style={{aspectRatio:'1',borderRadius:6,padding:8,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',textAlign:'center',fontSize:'0.8rem',transition:'all 0.2s',border:'2px solid rgba(255,255,255,0.2)',minWidth:50,cursor:'pointer',background:QUIMICA_CATEGORIES[el.cat].color+'40',gridColumn:el.g,gridRow:el.p===6&&el.n>=57&&el.n<=71?9:el.p===7&&el.n>=89&&el.n<=103?10:el.p+(el.p>6?1:0),opacity:!searchTerm||el.name.toLowerCase().includes(searchTerm.toLowerCase())||el.s.toLowerCase().includes(searchTerm.toLowerCase())?1:0.3}}>
+                <div style={{fontSize:'0.6rem',opacity:0.7}}>{el.n}</div>
+                <div style={{fontSize:'1.4rem',fontWeight:'bold'}}>{el.s}</div>
+                <div style={{fontSize:'0.5rem',opacity:0.8}}>{el.name}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{display:'flex',flexWrap:'wrap',gap:15,marginBottom:30,fontSize:'0.9rem'}}>
+            {Object.entries(QUIMICA_CATEGORIES).map(([key,cat])=>(
+              <div key={key} style={{display:'flex',alignItems:'center',gap:8}}>
+                <div style={{width:28,height:28,borderRadius:6,background:cat.color}}></div>
+                <span>{cat.name}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        {selectedElement&&(
+          <div style={{position:'fixed',top:0,left:0,width:'100%',height:'100%',background:'rgba(0,0,0,0.7)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:2000}} onClick={e=>{if(e.target===e.currentTarget)setSelectedElement(null);}}>
+            <div style={{background:'#1e293b',padding:30,borderRadius:12,maxWidth:500,maxHeight:'80vh',overflowY:'auto',animation:'slideUp 0.3s ease-out',margin:20}}>
+              <span onClick={()=>setSelectedElement(null)} style={{float:'right',fontSize:'1.5rem',cursor:'pointer',color:'#888'}}>✕</span>
+              <h3 style={{fontSize:'1.5rem',marginBottom:10,color:QUIMICA_CATEGORIES[selectedElement.cat].color}}>{selectedElement.name}</h3>
+              {[['Símbolo',selectedElement.s],['Número Atómico',selectedElement.n],['Masa Atómica',selectedElement.m],['Categoría',QUIMICA_CATEGORIES[selectedElement.cat].name],['Grupo',selectedElement.g],['Período',selectedElement.p],['Descripción',selectedElement.desc],['Usos',selectedElement.uso],['Dato Curioso',selectedElement.cur]].map(([k,v])=>(<p key={k} style={{marginBottom:6}}><strong>{k}:</strong> {v}</p>))}
+              <div style={{marginTop:20,paddingTop:15,borderTop:'1px solid #334155',display:'flex',gap:10,flexWrap:'wrap'}}>
+                <a href={`https://es.wikipedia.org/wiki/${encodeURIComponent(selectedElement.name)}`} target="_blank" rel="noopener noreferrer" style={{display:'inline-flex',alignItems:'center',gap:6,padding:'8px 16px',background:'linear-gradient(135deg,#3b82f6,#60a5fa)',color:'white',borderRadius:8,textDecoration:'none',fontWeight:'bold',fontSize:'0.9rem'}}>📖 Wikipedia</a>
+                <a href={`https://www.rsc.org/periodic-table/element/${selectedElement.n}`} target="_blank" rel="noopener noreferrer" style={{display:'inline-flex',alignItems:'center',gap:6,padding:'8px 16px',background:'linear-gradient(135deg,#10b981,#34d399)',color:'white',borderRadius:8,textDecoration:'none',fontWeight:'bold',fontSize:'0.9rem'}}>🔬 RSC</a>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // LÍNEA DE TIEMPO (visual)
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='timeline') {
+    const tl   = activeMateria?.timeline || [];
+    const cfg  = activeMateria?.config   || {};
+    const col  = cfg.color || '#60a5fa';
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#0c1a2e)'}}>
+        {XpBadge}
+        <div style={{maxWidth:800,margin:'0 auto',padding:'30px 20px 60px'}}>
+          <button onClick={()=>setScreen('subject')} style={{padding:'10px 20px',background:'#1e293b',border:'1px solid #334155',color:'#94a3b8',marginBottom:28,borderRadius:8,cursor:'pointer',fontWeight:'bold',fontSize:'0.9rem'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',fontWeight:'bold',marginBottom:8,textAlign:'center',background:`linear-gradient(135deg,${col},#fff)`,WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text'}}>⏳ Línea de Tiempo</h2>
+          <p style={{textAlign:'center',color:'#64748b',marginBottom:48,fontSize:'0.9rem'}}>{cfg.nombre} — Hitos históricos</p>
+
+          <div style={{position:'relative',paddingLeft:40}}>
+            {/* línea vertical */}
+            <div style={{position:'absolute',left:16,top:0,bottom:0,width:3,background:`linear-gradient(to bottom,${col}44,${col},${col}44)`,borderRadius:4}}/>
+
+            {tl.map((ev,i)=>{
+              const isLast = i===tl.length-1;
+              return (
+                <div key={i} style={{position:'relative',marginBottom:isLast?0:36}}>
+                  {/* dot */}
+                  <div style={{
+                    position:'absolute',left:-32,top:14,
+                    width:20,height:20,borderRadius:'50%',
+                    background:col,
+                    border:'3px solid #0f172a',
+                    boxShadow:`0 0 10px ${col}88`,
+                    display:'flex',alignItems:'center',justifyContent:'center',
+                    fontSize:'0.65rem',zIndex:1
+                  }}/>
+                  {/* card */}
+                  <div style={{
+                    background:'#1e293b',
+                    border:`1px solid ${col}44`,
+                    borderLeft:`3px solid ${col}`,
+                    borderRadius:10,
+                    padding:'16px 20px',
+                    transition:'all 0.2s',
+                  }}
+                  onMouseEnter={e=>{e.currentTarget.style.background='#263548';e.currentTarget.style.borderColor=col;e.currentTarget.style.transform='translateX(4px)';}}
+                  onMouseLeave={e=>{e.currentTarget.style.background='#1e293b';e.currentTarget.style.borderColor=`${col}44`;e.currentTarget.style.transform='translateX(0)';}}
+                  >
+                    <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:6,flexWrap:'wrap'}}>
+                      <span style={{fontSize:'1.3rem'}}>{ev.icon}</span>
+                      <span style={{
+                        background:`${col}22`,color:col,
+                        borderRadius:6,padding:'2px 10px',
+                        fontSize:'0.8rem',fontWeight:'bold',letterSpacing:'0.04em',
+                        border:`1px solid ${col}44`
+                      }}>{ev.year}</span>
+                      <span style={{fontWeight:'bold',color:'#f1f5f9',fontSize:'1rem'}}>{ev.title}</span>
+                    </div>
+                    <p style={{color:'#94a3b8',fontSize:'0.88rem',lineHeight:1.65,margin:0}}>{ev.desc}</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // BIBLIA DEL SABER (genérica)
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='knowledge') {
+    const knowledge = activeMateria?.knowledge || [];
+    const catLabels = activeMateria?.config?.catLabels || {};
+    const filtered = knowledge.filter(k=>k.title.toLowerCase().includes(knowledgeSearchTerm.toLowerCase())||k.content.toLowerCase().includes(knowledgeSearchTerm.toLowerCase()));
+    if(selectedKnowledge) {
+      const article=knowledge.find(k=>k.id===selectedKnowledge);
+      if(!article) return null;
+      return (
+        <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+          {XpBadge}
+          <div style={{maxWidth:800,margin:'0 auto',padding:30}}>
+            <button onClick={()=>setSelectedKnowledge(null)} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:20,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+            <h2 style={{fontSize:'2rem',marginBottom:20,color:'#60a5fa'}}>{article.icon} {article.title}</h2>
+            <div style={{lineHeight:1.8,color:'#cbd5e1'}}>
+              {article.content.split('\n\n').map((p,i)=><p key={i} style={{marginBottom:15}}>{p}</p>)}
+            </div>
+            {article.links?.length>0&&(
+              <div style={{marginTop:30,paddingTop:20,borderTop:'1px solid #334155'}}>
+                <p style={{fontWeight:'bold',color:'#94a3b8',marginBottom:12,fontSize:'0.9rem',textTransform:'uppercase',letterSpacing:'0.05em'}}>📖 Aprende más</p>
+                <div style={{display:'flex',flexWrap:'wrap',gap:10}}>
+                  {article.links.map((lnk,i)=>(
+                    <a key={i} href={lnk.url} target="_blank" rel="noopener noreferrer" style={{display:'inline-flex',alignItems:'center',gap:6,padding:'8px 14px',background:'#0f172a',border:'2px solid #3b82f6',color:'#60a5fa',borderRadius:8,textDecoration:'none',fontWeight:'bold',fontSize:'0.85rem'}}>{lnk.label}</a>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{maxWidth:1200,margin:'0 auto',padding:30}}>
+          <button onClick={()=>setScreen('subject')} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:20,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',marginBottom:20,textAlign:'center',color:'#60a5fa'}}>📚 Biblia del Saber — {activeMateria?.config?.nombre}</h2>
+          <input type="text" placeholder="Buscar artículos..." value={knowledgeSearchTerm} onChange={e=>setKnowledgeSearchTerm(e.target.value)} style={{width:'100%',padding:12,background:'#1e293b',border:'2px solid #334155',borderRadius:8,color:'#fff',fontSize:'1rem',marginBottom:30}}/>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(250px,1fr))',gap:20}}>
+            {filtered.map(article=>(
+              <div key={article.id} onClick={()=>setSelectedKnowledge(article.id)} style={{background:'#1e293b',padding:20,borderRadius:12,cursor:'pointer',transition:'all 0.3s',border:'2px solid transparent',minHeight:140,display:'flex',flexDirection:'column',justifyContent:'center',alignItems:'center',textAlign:'center'}} onMouseEnter={e=>{e.currentTarget.style.borderColor='#60a5fa';e.currentTarget.style.transform='translateY(-4px)';}} onMouseLeave={e=>{e.currentTarget.style.borderColor='transparent';e.currentTarget.style.transform='translateY(0)';}}>
+                <div style={{fontSize:'2rem',marginBottom:10}}>{article.icon}</div>
+                <div style={{fontWeight:'bold',marginBottom:4}}>{article.title}</div>
+                <div style={{fontSize:'0.75rem',color:'#64748b'}}>{catLabels[article.cat]||article.cat}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // MODO CABALLERO (genérico)
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='knight') {
+    const bgK='linear-gradient(135deg,#0f0a1f 0%,#1a0a2e 100%)';
+    const modeLabel=isMixto?'⚡ Modo Mixto':`⚔️ ${activeMateria?.config?.nombre||''}`;
+
+    if(kStep==='dif') return (
+      <div style={{minHeight:'100vh',background:bgK,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',padding:30}}>
+        {XpBadge}
+        <button onClick={()=>{setScreen(isMixto?'platform':'subject');}} style={{position:'absolute',top:20,left:20,background:'none',border:'1px solid #4c1d95',color:'#a78bfa',borderRadius:8,padding:'8px 16px',cursor:'pointer',fontSize:'0.85rem'}}>← Volver</button>
+        <h1 style={{fontSize:'3rem',marginBottom:8,background:'linear-gradient(135deg,#a855f7,#7c3aed)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',backgroundClip:'text'}}>{modeLabel}</h1>
+        <p style={{color:'#a78bfa',marginBottom:40,fontSize:'1rem'}}>Sin final. Solo tú y el conocimiento.</p>
+        <div style={{display:'flex',gap:20,flexWrap:'wrap',justifyContent:'center'}}>
+          {[{id:'facil',label:'Fácil',sub:'10 ❤️ · 40s',col:'#22c55e'},{id:'medio',label:'Medio',sub:'5 ❤️ · 25s',col:'#eab308'},{id:'dificil',label:'Difícil',sub:'3 ❤️ · 15s',col:'#ef4444'},{id:'extremo',label:'Extremo',sub:'1 ❤️ · 10s',col:'#7c3aed'}].map(d=>(
+            <button key={d.id} onClick={()=>startKnight(d.id)} style={{padding:'24px 36px',borderRadius:14,background:'#1e1040',border:`2px solid ${d.col}`,color:'white',cursor:'pointer',minWidth:160,display:'flex',flexDirection:'column',alignItems:'center',gap:6}}>
+              <span style={{fontSize:'1.5rem',fontWeight:'bold',color:d.col}}>{d.label}</span>
+              <span style={{fontSize:'0.9rem',color:'#a78bfa'}}>{d.sub}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+
+    if(kStep==='over') return (
+      <div style={{minHeight:'100vh',background:bgK,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',padding:30,textAlign:'center'}}>
+        {XpBadge}
+        <div style={{fontSize:'5rem'}}>💀</div>
+        <h2 style={{fontSize:'2.5rem',color:'#ef4444',margin:'16px 0'}}>¡Tu caballero ha caído!</h2>
+        <p style={{color:'#a78bfa',fontSize:'1.2rem',marginBottom:8}}>Respuestas correctas: <strong style={{color:'#fbbf24'}}>{kScore}</strong></p>
+        <p style={{color:'#94a3b8',marginBottom:40}}>Dificultad: <strong style={{color:'white'}}>{{facil:'Fácil',medio:'Medio',dificil:'Difícil',extremo:'Extremo'}[kDif]}</strong></p>
+        <div style={{display:'flex',gap:16,flexWrap:'wrap',justifyContent:'center'}}>
+          <button onClick={()=>startKnight(kDif)} style={{padding:'14px 32px',borderRadius:10,background:'linear-gradient(135deg,#7c3aed,#a855f7)',color:'white',fontWeight:'bold',cursor:'pointer',border:'none',fontSize:'1rem'}}>🔄 Reintentar</button>
+          <button onClick={()=>setKStep('dif')} style={{padding:'14px 32px',borderRadius:10,background:'#1e1040',color:'#a78bfa',border:'1px solid #4c1d95',cursor:'pointer',fontSize:'1rem'}}>⚔️ Otra dificultad</button>
+          <button onClick={()=>setScreen(isMixto?'platform':'subject')} style={{padding:'14px 32px',borderRadius:10,background:'none',color:'#94a3b8',border:'1px solid #334155',cursor:'pointer',fontSize:'1rem'}}>← Volver</button>
+        </div>
+      </div>
+    );
+
+    if(kStep==='game'&&kQPool.length>0) {
+      const q=kQPool[kQIdx];
+      const timerPct=(kTL/KNIGHT_TIMER_MAP[kDif])*100;
+      const timerCol=timerPct>50?'#22c55e':timerPct>25?'#eab308':'#ef4444';
+      const hearts=Array.from({length:kMaxHP},(_,i)=><span key={i} style={{fontSize:'1.4rem',filter:i<kHP?'none':'grayscale(1) opacity(0.35)',transition:'all 0.3s'}}>{i<kHP?'❤️':'🖤'}</span>);
+      return (
+        <div style={{minHeight:'100vh',background:kFlash==='hit'?'linear-gradient(135deg,#4a0a0a,#1a0a2e)':kFlash==='shield'?'linear-gradient(135deg,#0a1a4a,#1a0a2e)':bgK,transition:'background 0.3s',display:'flex',flexDirection:'column',alignItems:'center',padding:'20px 16px'}}>
+          {XpBadge}
+          <div style={{width:'100%',maxWidth:760,display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12,flexWrap:'wrap',gap:8}}>
+            <button onClick={()=>{clearInterval(kTimerRef.current);saveKnightRound(kScore);setKStep('over');}} style={{background:'none',border:'1px solid #4c1d95',color:'#a78bfa',borderRadius:8,padding:'4px 14px',cursor:'pointer',fontSize:'0.85rem'}}>⚔️ Abandonar</button>
+            <span style={{color:'#fbbf24',fontWeight:'bold',fontSize:'1rem'}}>✅ {kScore} correctas</span>
+            <span style={{color:'#a78bfa',fontSize:'0.9rem'}}>Racha: 🔥{kStreak} → ítem en {5-(kStreak%5)}</span>
+          </div>
+          <div style={{width:'100%',maxWidth:760,background:'#1e1040',borderRadius:12,padding:'12px 20px',marginBottom:12,border:'1px solid #4c1d95'}}>
+            <div style={{display:'flex',gap:4,flexWrap:'wrap',alignItems:'center'}}>
+              <span style={{color:'#94a3b8',fontSize:'0.8rem',marginRight:6}}>❤️</span>
+              {hearts}
+              {kHalf&&<span style={{fontSize:'1rem',marginLeft:6,color:'#f87171'}}>½🍎</span>}
+              {kShield&&<span style={{fontSize:'1rem',marginLeft:6}}>🛡️ activo</span>}
+            </div>
+          </div>
+          <div style={{width:'100%',maxWidth:760,marginBottom:16}}>
+            <div style={{display:'flex',justifyContent:'space-between',marginBottom:4}}><span style={{color:'#94a3b8',fontSize:'0.8rem'}}>Tiempo</span><span style={{color:timerCol,fontWeight:'bold',fontSize:'0.9rem'}}>{kTL}s</span></div>
+            <div style={{background:'#1e1040',borderRadius:8,height:10,overflow:'hidden'}}><div style={{height:'100%',width:`${timerPct}%`,background:timerCol,transition:'width 1s linear',borderRadius:8}}/></div>
+          </div>
+          <div style={{width:'100%',maxWidth:760,background:'#1e1040',border:'1px solid #4c1d95',borderRadius:14,padding:'24px 20px',marginBottom:16}}>
+            <p style={{color:'#a78bfa',fontSize:'0.85rem',marginBottom:8}}>Pregunta #{kScore+1} · {{facil:'Fácil',medio:'Medio',dificil:'Difícil',extremo:'Extremo'}[kDif]}</p>
+            <p style={{fontSize:'1.25rem',fontWeight:'bold',color:'white',lineHeight:1.4}}>{q.q}</p>
+            {kHintText&&<p style={{marginTop:10,color:'#c084fc',fontSize:'0.9rem',fontStyle:'italic'}}>📜 Pista: {kHintText}</p>}
+          </div>
+          {kFbk&&(
+            <div style={{width:'100%',maxWidth:760,marginBottom:16}}>
+              <div style={{background:kFbk.type==='correct'?'#064e3b':kFbk.type==='shield'?'#1e3a5f':'#450a0a',border:`1px solid ${kFbk.type==='correct'?'#34d399':kFbk.type==='shield'?'#60a5fa':'#f87171'}`,borderRadius:12,padding:'14px 18px',marginBottom:10}}>
+                <p style={{color:kFbk.type==='correct'?'#34d399':kFbk.type==='shield'?'#60a5fa':'#f87171',fontWeight:'bold',fontSize:'0.95rem'}}>{kFbk.text}</p>
+              </div>
+              {!kOffer&&<button onClick={doKnightNext} style={{width:'100%',padding:'13px 0',borderRadius:10,border:'none',cursor:'pointer',fontWeight:'bold',fontSize:'1rem',background:kNextAction==='over'?'linear-gradient(135deg,#ef4444,#b91c1c)':kNextAction==='offer'?'linear-gradient(135deg,#f59e0b,#d97706)':kFbk.type==='correct'?'linear-gradient(135deg,#22c55e,#16a34a)':'linear-gradient(135deg,#3b82f6,#2563eb)',color:'white'}}>
+                {kNextAction==='over'?'💀 Ver resultado':kNextAction==='offer'?'🎁 Ver ítem ganado':'➡️ Siguiente pregunta'}
+              </button>}
+            </div>
+          )}
+          {kOffer&&!kFbk&&(
+            <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.75)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:2000,padding:20}}>
+              <div style={{background:'#1e1040',border:'2px solid #7c3aed',borderRadius:16,padding:32,maxWidth:440,width:'100%',textAlign:'center'}}>
+                <p style={{color:'#a78bfa',marginBottom:8}}>🎁 ¡Ganaste un ítem!</p>
+                <div style={{fontSize:'3.5rem'}}>{KNIGHT_ITEMS_DATA[kOffer].icon}</div>
+                <h3 style={{color:'white',fontSize:'1.4rem',margin:'8px 0 4px'}}>{KNIGHT_ITEMS_DATA[kOffer].name}</h3>
+                <p style={{color:'#94a3b8',fontSize:'0.9rem',marginBottom:20}}>{KNIGHT_ITEMS_DATA[kOffer].desc}</p>
+                {!kDropMode?(
+                  <div style={{display:'flex',gap:12,justifyContent:'center'}}>
+                    <button onClick={acceptKnightOffer} style={{padding:'12px 28px',borderRadius:10,background:'linear-gradient(135deg,#7c3aed,#a855f7)',color:'white',fontWeight:'bold',border:'none',cursor:'pointer'}}>{kInv.length<5?'✅ Recoger':'🔄 Reemplazar...'}</button>
+                    <button onClick={declineKnightOffer} style={{padding:'12px 28px',borderRadius:10,background:'#0f0a1f',color:'#94a3b8',border:'1px solid #334155',cursor:'pointer'}}>❌ Rechazar</button>
+                  </div>
+                ):(
+                  <div>
+                    <p style={{color:'#fbbf24',marginBottom:12,fontSize:'0.9rem'}}>Inventario lleno. ¿Cuál descartas?</p>
+                    <div style={{display:'flex',gap:10,justifyContent:'center',flexWrap:'wrap',marginBottom:14}}>
+                      {kInv.map((it,i)=><button key={i} onClick={()=>dropAndAcceptKnightOffer(i)} style={{padding:'10px 14px',borderRadius:10,background:KNIGHT_ITEMS_DATA[it].bg,border:`1px solid ${KNIGHT_ITEMS_DATA[it].color}`,color:'white',cursor:'pointer',fontSize:'1.4rem'}} title={`Descartar ${KNIGHT_ITEMS_DATA[it].name}`}>{KNIGHT_ITEMS_DATA[it].icon}</button>)}
+                    </div>
+                    <button onClick={declineKnightOffer} style={{padding:'8px 20px',borderRadius:8,background:'none',color:'#94a3b8',border:'1px solid #334155',cursor:'pointer',fontSize:'0.85rem'}}>Cancelar</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {!kFbk&&!kOffer&&(
+            <div style={{width:'100%',maxWidth:760,display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,marginBottom:16}}>
+              {q.ops.map((op,i)=>{const elim=kLightOps&&kLightOps.has(i);return(
+                <button key={i} onClick={()=>{if(!elim){i===q.ans?handleKnightCorrect():handleKnightWrong(false);}}} disabled={elim} style={{padding:'16px',borderRadius:12,background:elim?'#0f172a':'#1e1040',color:elim?'#334155':'white',border:`2px solid ${elim?'#1e293b':'#4c1d95'}`,cursor:elim?'not-allowed':'pointer',fontSize:'1rem',textAlign:'left',textDecoration:elim?'line-through':'none',opacity:elim?0.4:1}}>
+                  <span style={{color:elim?'#334155':'#a78bfa',marginRight:8}}>{['A','B','C','D'][i]}.</span>{op}
+                </button>
+              );})}
+            </div>
+          )}
+          <div style={{width:'100%',maxWidth:760,background:'#1e1040',borderRadius:12,padding:'14px 18px',border:'1px solid #4c1d95'}}>
+            <p style={{color:'#a78bfa',fontSize:'0.8rem',marginBottom:10}}>🎒 Inventario ({kInv.length}/5)</p>
+            <div style={{display:'flex',gap:10,flexWrap:'wrap',alignItems:'center'}}>
+              {Array.from({length:5}).map((_,i)=>{const it=kInv[i];return it?(
+                <button key={i} onClick={()=>useKnightItem(i)} title={`${KNIGHT_ITEMS_DATA[it].name}: ${KNIGHT_ITEMS_DATA[it].desc}`} style={{width:54,height:54,borderRadius:10,background:KNIGHT_ITEMS_DATA[it].bg,border:`2px solid ${KNIGHT_ITEMS_DATA[it].color}`,fontSize:'1.6rem',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center'}}>{KNIGHT_ITEMS_DATA[it].icon}</button>
+              ):(
+                <div key={i} style={{width:54,height:54,borderRadius:10,background:'#0f0a1f',border:'2px dashed #2d1b69',display:'flex',alignItems:'center',justifyContent:'center',color:'#2d1b69',fontSize:'1.2rem'}}>·</div>
+              );})}
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // PROGRESIÓN DE NIVELES
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='progression') {
+    const uid        = currentUser?.id;
+    const totalXP    = getXP(uid);
+    const lvl        = getLevel(uid);
+    const xpNeeded   = xpForNextLevel(uid);
+    const xpInto     = xpIntoCurrentLevel(uid);
+    const pctBar     = Math.min(100, Math.round(xpInto / xpNeeded * 100));
+
+    // Construye la lista de todos los niveles con sus recompensas
+    const MAX_LEVELS = 26;
+    const rewardsByLevel = {};
+    THEMES.forEach(t      => { if(!rewardsByLevel[t.level]) rewardsByLevel[t.level]=[]; rewardsByLevel[t.level].push({type:'theme',  icon:t.icon,  name:t.name}); });
+    CURSOR_PACKS.forEach(p=> { if(!rewardsByLevel[p.level]) rewardsByLevel[p.level]=[]; rewardsByLevel[p.level].push({type:'cursor', icon:p.icon,  name:p.name}); });
+
+    const levels = Array.from({length:MAX_LEVELS-1},(_,i)=>i+1);
+
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{maxWidth:860,margin:'0 auto',padding:'30px 20px'}}>
+
+          {/* Header */}
+          <button onClick={()=>setScreen('platform')} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:28,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',marginBottom:4,color:'#fbbf24',textAlign:'center'}}>⭐ Progresión de Niveles</h2>
+          <p style={{textAlign:'center',color:'#64748b',marginBottom:28,fontSize:'0.9rem'}}>Sube de nivel para desbloquear temas, cursores y más</p>
+
+          {/* Tarjeta del nivel actual */}
+          <div style={{background:'#1e293b',borderRadius:16,padding:24,marginBottom:32,border:'2px solid #fbbf24'}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16,flexWrap:'wrap',gap:12}}>
+              <div>
+                <div style={{fontSize:'0.8rem',color:'#94a3b8',marginBottom:4,textTransform:'uppercase',letterSpacing:'0.06em'}}>Nivel actual</div>
+                <div style={{fontSize:'2.8rem',fontWeight:'bold',color:'#fbbf24',lineHeight:1}}>Nv. {lvl}</div>
+                <div style={{fontSize:'0.85rem',color:'#64748b',marginTop:4}}>{totalXP.toLocaleString()} XP totales acumulados</div>
+              </div>
+              <div style={{textAlign:'right'}}>
+                <div style={{fontSize:'0.8rem',color:'#94a3b8',marginBottom:4}}>Siguiente nivel</div>
+                <div style={{fontSize:'1.4rem',fontWeight:'bold',color:'#a78bfa'}}>Nv. {lvl+1}</div>
+                <div style={{fontSize:'0.85rem',color:'#64748b',marginTop:4}}>{(xpNeeded-xpInto).toLocaleString()} XP restantes</div>
+              </div>
+            </div>
+            <div style={{marginBottom:6,display:'flex',justifyContent:'space-between',fontSize:'0.8rem',color:'#64748b'}}>
+              <span>{xpInto.toLocaleString()} XP</span>
+              <span style={{color:'#a78bfa',fontWeight:600}}>{pctBar}%</span>
+              <span>{xpNeeded.toLocaleString()} XP</span>
+            </div>
+            <div style={{background:'#0f172a',borderRadius:6,height:12,overflow:'hidden'}}>
+              <div style={{height:'100%',width:`${pctBar}%`,background:'linear-gradient(90deg,#f59e0b,#fbbf24)',borderRadius:6,transition:'width 0.8s ease'}}/>
+            </div>
+            {(rewardsByLevel[lvl+1]||[]).length>0&&(
+              <div style={{marginTop:14,padding:'10px 14px',background:'#0f172a',borderRadius:8,display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                <span style={{fontSize:'0.78rem',color:'#64748b'}}>Al llegar al Nv. {lvl+1} desbloqueas:</span>
+                {(rewardsByLevel[lvl+1]||[]).map((r,i)=>(
+                  <span key={i} style={{background:'#1e293b',padding:'3px 10px',borderRadius:20,fontSize:'0.78rem',color:'#fbbf24',border:'1px solid #334155'}}>
+                    {r.icon} {r.name}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Línea de progresión */}
+          <div style={{position:'relative'}}>
+            {/* Línea vertical */}
+            <div style={{position:'absolute',left:27,top:0,bottom:0,width:2,background:'#1e293b',zIndex:0}}/>
+
+            {levels.map(n=>{
+              const done     = n < lvl;
+              const current  = n === lvl;
+              const rewards  = rewardsByLevel[n] || [];
+              const xpReq    = xpToReachLevel(n+1);
+
+              return (
+                <div key={n} style={{display:'flex',gap:16,marginBottom:8,alignItems:'flex-start',position:'relative',zIndex:1}}>
+                  {/* Círculo de nivel */}
+                  <div style={{
+                    width:56,height:56,borderRadius:'50%',flexShrink:0,
+                    display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',
+                    background: current?'linear-gradient(135deg,#f59e0b,#fbbf24)': done?'#1e3a5f':'#0f172a',
+                    border: `2px solid ${current?'#fbbf24': done?'#3b82f6':'#1e293b'}`,
+                    color: current?'#000': done?'#60a5fa':'#475569',
+                    fontSize:'0.7rem',fontWeight:700,lineHeight:1.2,
+                  }}>
+                    {done?'✓':<><span style={{fontSize:'0.6rem',opacity:0.8}}>Nv</span><span style={{fontSize:'0.9rem'}}>{n}</span></>}
+                  </div>
+
+                  {/* Contenido */}
+                  <div style={{flex:1,background: current?'#1a2a3a': done?'transparent':'transparent', border:`1px solid ${current?'#fbbf2460': rewards.length>0&&!done?'#33415588':'#1e293b'}`, borderRadius:10,padding:'10px 14px',minHeight:56,display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',marginTop:4}}>
+                    <div style={{flex:1,minWidth:120}}>
+                      <span style={{fontSize:'0.82rem',fontWeight:current?700:500,color:current?'#fbbf24': done?'#475569':'#94a3b8'}}>
+                        {current?`← Estás aquí · Nv. ${n}`:`Nivel ${n}`}
+                      </span>
+                      <div style={{fontSize:'0.72rem',color:'#334155',marginTop:1}}>{xpReq.toLocaleString()} XP para alcanzarlo</div>
+                    </div>
+
+                    {rewards.length>0&&(
+                      <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+                        {rewards.map((r,i)=>(
+                          <span key={i} style={{
+                            display:'flex',alignItems:'center',gap:5,
+                            padding:'4px 10px',borderRadius:20,fontSize:'0.75rem',fontWeight:600,
+                            background: done?'#0f2214': current?'#1a3a1a':'#0f172a',
+                            color: done?'#4ade80': current?'#86efac':'#64748b',
+                            border:`1px solid ${done?'#166534': current?'#22c55e':'#1e293b'}`,
+                          }}>
+                            {r.icon} {r.name}
+                            {r.type==='theme'&&<span style={{fontSize:'0.65rem',opacity:0.7}}>Tema</span>}
+                            {r.type==='cursor'&&<span style={{fontSize:'0.65rem',opacity:0.7}}>Cursor</span>}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {rewards.length===0&&!current&&(
+                      <span style={{fontSize:'0.72rem',color:'#1e293b'}}>—</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // LOGROS
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='achievements') {
+    const unlocked=getUnlockedAchievements(currentUser?.id);
+    const cats={progreso:'📈 Progreso',nivel:'⭐ Nivel',caballero:'⚔️ Caballero',plataforma:'🌐 Plataforma'};
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{maxWidth:900,margin:'0 auto',padding:30}}>
+          <button onClick={()=>setScreen('platform')} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:24,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',marginBottom:8,color:'#fbbf24',textAlign:'center'}}>🏆 Logros</h2>
+          <p style={{textAlign:'center',color:'#64748b',marginBottom:32}}>{unlocked.length} / {ACHIEVEMENTS_DEF.length} desbloqueados</p>
+          {Object.entries(cats).map(([cat,catLabel])=>{
+            const achInCat=ACHIEVEMENTS_DEF.filter(a=>a.cat===cat);
+            return (
+              <div key={cat} style={{marginBottom:28}}>
+                <h3 style={{color:'#94a3b8',fontSize:'0.85rem',letterSpacing:'0.08em',textTransform:'uppercase',marginBottom:14}}>{catLabel}</h3>
+                <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(220px,1fr))',gap:12}}>
+                  {achInCat.map(a=>{const got=unlocked.includes(a.id);return(
+                    <div key={a.id} style={{background:got?'#1e293b':'#0f172a',border:`2px solid ${got?'#fbbf24':'#1e293b'}`,borderRadius:12,padding:'16px 20px',display:'flex',gap:12,alignItems:'center',opacity:got?1:0.5}}>
+                      <span style={{fontSize:'2rem',filter:got?'none':'grayscale(1)'}}>{a.icon}</span>
+                      <div><div style={{fontWeight:'bold',color:got?'white':'#475569'}}>{a.name}</div><div style={{fontSize:'0.78rem',color:'#64748b',marginTop:2}}>{a.desc}</div></div>
+                    </div>
+                  );})}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // COLECCIÓN — cursores desbloqueables
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='collection') {
+    const userLevel    = getLevel(currentUser?.id);
+    const activeCursorId = getActiveCursor(currentUser?.id);
+    const activeThemeId  = getActiveTheme(currentUser?.id);
+    const winMsg   = collectionWinMsg;
+    const setWinMsg = setCollectionWinMsg;
+    const tab      = collectionTab;
+    const setTab   = setCollectionTab;
+
+    const applyTheme = (theme) => {
+      if(theme.level > userLevel) return;
+      setActiveTheme(currentUser?.id, theme.id);
+      applyThemeCSS(theme.id);
+    };
+
+    const applyCursorPack = (pack) => {
+      if(pack.level > userLevel) return;
+      setActiveCursor(currentUser?.id, pack.id);
+      applyCursorCSS(pack.id);
+      setWinMsg('');
+    };
+
+    const applyWindows = async (pack) => {
+      if(!window.electronAPI) { setWinMsg('❌ Solo disponible en la app de escritorio.'); return; }
+      const res = pack.id === 'default'
+        ? await window.electronAPI.removeCursorWindows()
+        : await window.electronAPI.applyCursorWindows(pack.id);
+      setWinMsg(res.ok
+        ? (pack.id==='default' ? '✅ Cursor de Windows restaurado al predeterminado.' : '✅ Cursor aplicado en Windows correctamente.')
+        : '❌ ' + res.error);
+    };
+
+    const SectionLabel = ({children}) => (
+      <div style={{fontSize:'0.72rem',fontWeight:700,textTransform:'uppercase',letterSpacing:'0.08em',color:'#64748b',marginBottom:16}}>{children}</div>
+    );
+    const UnlockTag = ({unlocked, level}) => (
+      <span style={{background:unlocked?'#064e3b':'transparent',color:unlocked?'#34d399':'#475569',fontSize:'0.7rem',padding:'2px 9px',borderRadius:20,border:`1px solid ${unlocked?'#34d399':'#334155'}`,fontWeight:600}}>
+        {unlocked?'✓ Desbloqueado':'🔒 Nv. '+level}
+      </span>
+    );
+
+    const themesUnlocked = THEMES.filter(t=>t.level<=userLevel).length;
+    const cursorsUnlocked = CURSOR_PACKS.filter(p=>p.level<=userLevel).length;
+
+    return (
+      <div style={{minHeight:'100vh',background:'linear-gradient(135deg,#0f172a,#1a2a4a)'}}>
+        {XpBadge}
+        <div style={{maxWidth:1100,margin:'0 auto',padding:30}}>
+          <button onClick={()=>setScreen('platform')} style={{padding:'10px 20px',background:'#334155',color:'white',marginBottom:24,border:'none',borderRadius:8,cursor:'pointer',fontWeight:'bold'}}>← Volver</button>
+          <h2 style={{fontSize:'2rem',marginBottom:6,textAlign:'center',color:'#c084fc'}}>✨ Colección</h2>
+          <p style={{textAlign:'center',color:'#64748b',marginBottom:28,fontSize:'0.9rem'}}>Nivel {userLevel} · {themesUnlocked + cursorsUnlocked}/{THEMES.length + CURSOR_PACKS.length} desbloqueados</p>
+
+          {/* Tabs */}
+          <div style={{display:'flex',gap:8,marginBottom:28,borderBottom:'1px solid #334155',paddingBottom:0}}>
+            {[{id:'temas',label:'🎨 Temas de color',count:`${themesUnlocked}/${THEMES.length}`},{id:'cursores',label:'🖱️ Cursores',count:`${cursorsUnlocked}/${CURSOR_PACKS.length}`}].map(t=>(
+              <button key={t.id} onClick={()=>setTab(t.id)} style={{padding:'10px 20px',background:'none',border:'none',borderBottom:`2px solid ${tab===t.id?'#a855f7':'transparent'}`,color:tab===t.id?'#c084fc':'#64748b',cursor:'pointer',fontWeight:tab===t.id?700:400,fontSize:'0.95rem',marginBottom:-1,transition:'all 0.2s'}}>
+                {t.label} <span style={{fontSize:'0.75rem',opacity:0.7}}>({t.count})</span>
+              </button>
+            ))}
+          </div>
+
+          {/* ── TEMAS ── */}
+          {tab==='temas'&&(
+            <div>
+              <SectionLabel>Selecciona un tema para cambiar los colores de toda la plataforma</SectionLabel>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(300px,1fr))',gap:16}}>
+                {THEMES.map(theme=>{
+                  const unlocked = theme.level <= userLevel;
+                  const isActive = theme.id === activeThemeId;
+                  return (
+                    <div key={theme.id} onClick={()=>unlocked&&applyTheme(theme)}
+                      style={{background:'#1e293b',borderRadius:14,border:`2px solid ${isActive?'#a855f7':unlocked?'#334155':'#1e293b'}`,padding:22,opacity:unlocked?1:0.5,cursor:unlocked?'pointer':'default',transition:'all 0.2s',position:'relative'}}>
+                      {/* Mini preview */}
+                      <div style={{borderRadius:8,overflow:'hidden',marginBottom:14,height:60,display:'flex',alignItems:'stretch',gap:2}}>
+                        <div style={{flex:2,background:'#0f172a',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'0.6rem',color:'#94a3b8',filter:theme.filter||'none'}}>
+                          <div style={{width:'60%'}}>
+                            <div style={{height:6,borderRadius:3,background:'#60a5fa',marginBottom:4,width:'80%'}}/>
+                            <div style={{height:4,borderRadius:2,background:'#334155',marginBottom:3}}/>
+                            <div style={{height:4,borderRadius:2,background:'#334155',width:'60%'}}/>
+                          </div>
+                        </div>
+                        <div style={{flex:1,background:'#1e293b',filter:theme.filter||'none',display:'flex',flexDirection:'column',gap:3,padding:'8px 6px'}}>
+                          <div style={{height:5,borderRadius:2,background:'#fbbf24'}}/>
+                          <div style={{height:5,borderRadius:2,background:'#10b981'}}/>
+                          <div style={{height:5,borderRadius:2,background:'#a855f7'}}/>
+                        </div>
+                      </div>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:8}}>
+                        <div style={{display:'flex',alignItems:'center',gap:8}}>
+                          <span style={{fontSize:'1.4rem'}}>{theme.icon}</span>
+                          <span style={{fontWeight:'bold',fontSize:'0.95rem'}}>{theme.name}</span>
+                        </div>
+                        <div style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:4}}>
+                          {isActive&&<span style={{background:'#4c1d95',color:'#c084fc',fontSize:'0.68rem',padding:'2px 9px',borderRadius:20,fontWeight:700}}>ACTIVO</span>}
+                          <UnlockTag unlocked={unlocked} level={theme.level}/>
+                        </div>
+                      </div>
+                      <div style={{fontSize:'0.8rem',color:'#64748b',lineHeight:1.5}}>{theme.desc}</div>
+                      {!unlocked&&<div style={{textAlign:'center',color:'#475569',fontSize:'0.8rem',marginTop:12}}>Alcanza el nivel {theme.level} para desbloquear</div>}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* ── CURSORES ── */}
+          {tab==='cursores'&&(
+            <div>
+              <SectionLabel>Cambia el cursor dentro de la app o aplícalo en todo Windows</SectionLabel>
+              {winMsg&&<div style={{background:winMsg.startsWith('✅')?'#052e16':'#450a0a',border:`1px solid ${winMsg.startsWith('✅')?'#34d399':'#ef4444'}`,borderRadius:10,padding:'12px 18px',marginBottom:16,color:winMsg.startsWith('✅')?'#86efac':'#fca5a5',fontSize:'0.9rem'}}>{winMsg}</div>}
+              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(280px,1fr))',gap:16}}>
+                {CURSOR_PACKS.map(pack=>{
+                  const unlocked = pack.level <= userLevel;
+                  const isActive = pack.id === activeCursorId;
+                  return (
+                    <div key={pack.id} style={{background:'#1e293b',borderRadius:14,border:`2px solid ${isActive?'#a855f7':unlocked?'#334155':'#1e293b'}`,padding:22,opacity:unlocked?1:0.5,transition:'all 0.2s'}}>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:12}}>
+                        <span style={{fontSize:'2rem'}}>{pack.icon}</span>
+                        <div style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:4}}>
+                          {isActive&&<span style={{background:'#4c1d95',color:'#c084fc',fontSize:'0.68rem',padding:'2px 9px',borderRadius:20,fontWeight:700}}>ACTIVO</span>}
+                          <UnlockTag unlocked={unlocked} level={pack.level}/>
+                        </div>
+                      </div>
+                      <div style={{fontWeight:'bold',fontSize:'0.95rem',marginBottom:4}}>{pack.name}</div>
+                      <div style={{fontSize:'0.8rem',color:'#64748b',marginBottom:16,lineHeight:1.5}}>{pack.desc}</div>
+                      {unlocked?(
+                        <div style={{display:'flex',gap:8}}>
+                          <button onClick={()=>applyCursorPack(pack)} disabled={isActive}
+                            style={{flex:1,padding:'8px 0',borderRadius:8,border:'none',cursor:isActive?'default':'pointer',fontWeight:'bold',fontSize:'0.85rem',background:isActive?'#4c1d95':'linear-gradient(135deg,#7c3aed,#a855f7)',color:'white',opacity:isActive?0.7:1}}>
+                            {isActive?'✓ En uso':'Usar en app'}
+                          </button>
+                          <button onClick={()=>applyWindows(pack)} title="Aplicar en Windows"
+                            style={{padding:'8px 12px',borderRadius:8,border:'1px solid #334155',cursor:'pointer',fontWeight:'bold',fontSize:'0.8rem',background:'#0f172a',color:'#94a3b8'}}>
+                            🪟
+                          </button>
+                        </div>
+                      ):(
+                        <div style={{textAlign:'center',color:'#475569',fontSize:'0.8rem'}}>Alcanza el nivel {pack.level} para desbloquear</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────
+  // PANEL DEL PROFESOR
+  // ─────────────────────────────────────────────────────────────────
+  if(screen==='backlog') {
+    const BG='linear-gradient(135deg,#0f172a 0%,#1a2a4a 100%)';
+    const CARD={background:'#1e293b',borderRadius:12,padding:20,border:'1px solid #334155'};
+    const colorForPct=(p)=>p>=80?'#10b981':p>=50?'#f59e0b':'#ef4444';
+    const Bar=({pctVal,color='#3b82f6'})=>(<div style={{background:'#0f172a',borderRadius:4,height:8,flex:1}}><div style={{width:`${pctVal}%`,height:'100%',background:color,borderRadius:4,transition:'width 0.5s'}}/></div>);
+    const StatCard=({icon,label,value,sub,color='#60a5fa'})=>(<div style={{...CARD,textAlign:'center',flex:'1 1 140px'}}><div style={{fontSize:'1.8rem'}}>{icon}</div><div style={{fontSize:'1.6rem',fontWeight:'bold',color,margin:'4px 0'}}>{value}</div><div style={{fontSize:'0.8rem',color:'#94a3b8'}}>{label}</div>{sub&&<div style={{fontSize:'0.75rem',color:'#64748b',marginTop:2}}>{sub}</div>}</div>);
+
+    if(!backlogUnlocked) return (
+      <div style={{minHeight:'100vh',background:BG,display:'flex',alignItems:'center',justifyContent:'center'}}>
+        <div style={{...CARD,maxWidth:380,width:'90%',textAlign:'center',padding:40}}>
+          <div style={{fontSize:'3rem',marginBottom:16}}>🔒</div>
+          <h2 style={{color:'#60a5fa',marginBottom:8}}>Acceso Restringido</h2>
+          <p style={{color:'#94a3b8',marginBottom:24,fontSize:'0.9rem'}}>Panel exclusivo para el profesor</p>
+          <input type="password" placeholder="Contraseña" value={backlogPwd} onChange={e=>{setBacklogPwd(e.target.value);setBacklogPwdError(false);}} onKeyDown={e=>{if(e.key==='Enter'){if(backlogPwd==='profe2025'){setBacklogUnlocked(true);}else{setBacklogPwdError(true);setBacklogPwd('');}}}} style={{width:'100%',padding:'10px 14px',background:'#0f172a',border:`2px solid ${backlogPwdError?'#ef4444':'#334155'}`,borderRadius:8,color:'white',fontSize:'1rem',marginBottom:12,boxSizing:'border-box'}}/>
+          {backlogPwdError&&<p style={{color:'#f87171',fontSize:'0.85rem',marginBottom:12}}>Contraseña incorrecta</p>}
+          <button onClick={()=>{if(backlogPwd==='profe2025'){setBacklogUnlocked(true);}else{setBacklogPwdError(true);setBacklogPwd('');} }} style={{width:'100%',padding:'12px',background:'linear-gradient(135deg,#3b82f6,#60a5fa)',border:'none',borderRadius:8,color:'white',fontWeight:'bold',fontSize:'1rem',cursor:'pointer',marginBottom:16}}>Entrar</button>
+          <button onClick={()=>{setCurrentUser(null);setScreen('platform');}} style={{background:'none',border:'none',color:'#64748b',cursor:'pointer',fontSize:'0.85rem'}}>← Volver al menú</button>
+        </div>
+      </div>
+    );
+
+    // Lista de usuarios
+    if(!profViewUser) {
+      const allUsers=getUsers();
+      return (
+        <div style={{minHeight:'100vh',background:BG,color:'white',fontFamily:'system-ui,sans-serif'}}>
+          <div style={{background:'#0f172a',borderBottom:'1px solid #1e293b',padding:'16px 24px',display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:12}}>
+            <div><h1 style={{margin:0,fontSize:'1.5rem',color:'#60a5fa'}}>📊 Panel del Profesor</h1><p style={{margin:0,fontSize:'0.8rem',color:'#64748b'}}>EduQuest — {allUsers.length} alumno{allUsers.length!==1?'s':''} registrado{allUsers.length!==1?'s':''}</p></div>
+            <button onClick={()=>{setBacklogUnlocked(false);setCurrentUser(null);setScreen('platform');}} style={{padding:'8px 16px',background:'#334155',border:'none',color:'white',borderRadius:8,cursor:'pointer',fontSize:'0.85rem',fontWeight:'bold'}}>🔒 Cerrar sesión</button>
+          </div>
+          <div style={{maxWidth:1100,margin:'0 auto',padding:'24px 16px'}}>
+            {allUsers.length===0?(
+              <div style={{textAlign:'center',padding:'60px 20px',color:'#64748b'}}><div style={{fontSize:'3rem',marginBottom:16}}>👥</div><p>Aún no hay alumnos registrados.</p></div>
+            ):(
+              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(280px,1fr))',gap:16}}>
+                {allUsers.map(u=>{
+                  const us=loadStats(u.id); const uPct=pct(us.correct,us.total);
+                  return (
+                    <div key={u.id} style={{...CARD,display:'flex',flexDirection:'column',gap:12}}>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
+                        <div><div style={{fontWeight:'bold',fontSize:'1.1rem'}}>👤 {u.name}</div><div style={{color:'#64748b',fontSize:'0.78rem',marginTop:2}}>{new Date(parseInt(u.createdAt)).toLocaleDateString('es-ES')}</div></div>
+                        <div style={{textAlign:'right'}}><div style={{color:'#fbbf24',fontWeight:'bold',fontSize:'0.9rem'}}>Nv. {getLevel(u.id)}</div><div style={{color:'#64748b',fontSize:'0.75rem'}}>{getXP(u.id)} XP</div></div>
+                      </div>
+                      <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+                        <span style={{background:'#0f172a',borderRadius:6,padding:'4px 10px',fontSize:'0.8rem',color:'#10b981'}}>✅ {us.correct||0}</span>
+                        <span style={{background:'#0f172a',borderRadius:6,padding:'4px 10px',fontSize:'0.8rem',color:'#60a5fa'}}>🎮 {(us.sessions||[]).length}</span>
+                        <span style={{background:'#0f172a',borderRadius:6,padding:'4px 10px',fontSize:'0.8rem',color:'#c084fc'}}>🪙 {getPoints(u.id)}</span>
+                      </div>
+                      <div>
+                        <div style={{display:'flex',justifyContent:'space-between',fontSize:'0.8rem',marginBottom:4}}><span style={{color:'#94a3b8'}}>Precisión global</span><span style={{color:us.total>0?colorForPct(uPct):'#475569',fontWeight:'bold'}}>{us.total>0?`${uPct}%`:'—'}</span></div>
+                        <Bar pctVal={uPct} color={colorForPct(uPct)}/>
+                      </div>
+                      {/* Por materia */}
+                      {Object.keys(us.bySubject||{}).length>0&&(
+                        <div style={{fontSize:'0.78rem',color:'#64748b'}}>
+                          {Object.entries(us.bySubject).map(([sub,d])=><span key={sub} style={{marginRight:8}}>{MATERIAS.find(m=>m.id===sub)?.config?.icono||'📚'} {pct(d.c,d.a)}%</span>)}
+                        </div>
+                      )}
+                      <div style={{display:'flex',gap:8}}>
+                        <button onClick={()=>setProfViewUser(u.id)} style={{flex:1,padding:'8px',background:'linear-gradient(135deg,#3b82f6,#60a5fa)',border:'none',borderRadius:8,color:'white',fontWeight:'bold',cursor:'pointer',fontSize:'0.85rem'}}>📊 Ver stats</button>
+                        <button onClick={()=>{if(window.confirm(`¿Borrar todos los datos de ${u.name}?`)){deleteUserData(u.id);window.location.reload();}}} style={{padding:'8px 12px',background:'#450a0a',border:'1px solid #ef4444',borderRadius:8,color:'#f87171',cursor:'pointer',fontSize:'0.85rem'}}>🗑️</button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // Dashboard de usuario seleccionado
+    const viewedUser=getUsers().find(u=>u.id===profViewUser)||{name:'Usuario'};
+    const stats=loadStats(profViewUser); const sessions=stats.sessions||[];
+    const overallPct=pct(stats.correct,stats.total); const level=getLevel(profViewUser); const totalXP=getXP(profViewUser); const totalPts=getPoints(profViewUser);
+    const worstCat=Object.entries(stats.byCat).filter(([,v])=>v.a>0).sort(([,a],[,b])=>pct(a.c,a.a)-pct(b.c,b.a))[0];
+    const allCatLabels={...QUIMICA_CONFIG.catLabels,...LENGUAJE_CONFIG.catLabels,caballero:'⚔️ Caballero'};
+    return (
+      <div style={{minHeight:'100vh',background:BG,color:'white',fontFamily:'system-ui,sans-serif'}}>
+        <div style={{background:'#0f172a',borderBottom:'1px solid #1e293b',padding:'16px 24px',display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:12}}>
+          <div>
+            <button onClick={()=>setProfViewUser(null)} style={{background:'none',border:'none',color:'#60a5fa',cursor:'pointer',fontSize:'0.85rem',marginBottom:4,padding:0}}>← Volver a la lista</button>
+            <h1 style={{margin:0,fontSize:'1.5rem',color:'#60a5fa'}}>📊 {viewedUser.name}</h1>
+            <p style={{margin:0,fontSize:'0.8rem',color:'#64748b'}}>🪙 {totalPts} puntos acumulados</p>
+          </div>
+          <div style={{display:'flex',gap:10}}>
+            <button onClick={()=>{if(window.confirm(`¿Borrar datos de ${viewedUser.name}?`)){deleteUserData(profViewUser);setProfViewUser(null);window.location.reload();}}} style={{padding:'8px 16px',background:'#450a0a',border:'1px solid #ef4444',color:'#f87171',borderRadius:8,cursor:'pointer',fontSize:'0.85rem',fontWeight:'bold'}}>🗑️ Borrar</button>
+            <button onClick={()=>{setBacklogUnlocked(false);setCurrentUser(null);setProfViewUser(null);setScreen('platform');}} style={{padding:'8px 16px',background:'#334155',border:'none',color:'white',borderRadius:8,cursor:'pointer',fontSize:'0.85rem',fontWeight:'bold'}}>🔒 Cerrar</button>
+          </div>
+        </div>
+        <div style={{maxWidth:1100,margin:'0 auto',padding:'24px 16px'}}>
+          <div style={{display:'flex',gap:12,flexWrap:'wrap',marginBottom:24}}>
+            <StatCard icon="🎮" label="Rondas" value={sessions.length} color='#c084fc'/>
+            <StatCard icon="❓" label="Preguntas" value={stats.total||0} color='#60a5fa'/>
+            <StatCard icon="✅" label="Aciertos" value={stats.correct||0} sub={`${overallPct}% de éxito`} color='#10b981'/>
+            <StatCard icon="❌" label="Errores" value={stats.wrong||0} color='#f87171'/>
+            <StatCard icon="⭐" label="Nivel" value={`Nv. ${level}`} sub={`${totalXP} XP`} color='#fbbf24'/>
+            <StatCard icon="🪙" label="Puntos" value={totalPts} sub="para canjear" color='#c084fc'/>
+          </div>
+          <div style={{...CARD,marginBottom:24}}>
+            <div style={{display:'flex',justifyContent:'space-between',marginBottom:8}}><span style={{fontWeight:'bold'}}>Precisión global</span><span style={{color:colorForPct(overallPct),fontWeight:'bold',fontSize:'1.2rem'}}>{overallPct}%</span></div>
+            <Bar pctVal={overallPct} color={colorForPct(overallPct)}/>
+            {worstCat&&<p style={{marginTop:10,color:'#f59e0b',fontSize:'0.85rem'}}>⚠️ Área más débil: <strong>{allCatLabels[worstCat[0]]||worstCat[0]}</strong> — {pct(worstCat[1].c,worstCat[1].a)}%</p>}
+          </div>
+          {/* Por materia */}
+          {Object.keys(stats.bySubject||{}).length>0&&(
+            <div style={{...CARD,marginBottom:24}}>
+              <h3 style={{margin:'0 0 16px',color:'#60a5fa',fontSize:'1rem'}}>🌐 Por Materia</h3>
+              {Object.entries(stats.bySubject).map(([sub,d])=>{const p2=pct(d.c,d.a);const m=MATERIAS.find(m=>m.id===sub);return(
+                <div key={sub} style={{marginBottom:14}}>
+                  <div style={{display:'flex',justifyContent:'space-between',fontSize:'0.85rem',marginBottom:4}}><span>{m?.config?.icono||'📚'} {m?.config?.nombre||sub}</span><span style={{color:d.a>0?colorForPct(p2):'#475569'}}>{d.a>0?`${d.c}/${d.a} (${p2}%)`:'Sin datos'}</span></div>
+                  <Bar pctVal={p2} color={colorForPct(p2)}/>
+                </div>
+              );})}
+            </div>
+          )}
+          <div style={{...CARD}}>
+            <h3 style={{margin:'0 0 16px',color:'#60a5fa',fontSize:'1rem'}}>🕒 Historial ({sessions.length} sesiones)</h3>
+            {sessions.length===0?<p style={{color:'#64748b',textAlign:'center',padding:20}}>Sin sesiones aún.</p>:(
+              <div style={{overflowX:'auto'}}>
+                <table style={{width:'100%',borderCollapse:'collapse',fontSize:'0.82rem'}}>
+                  <thead><tr style={{borderBottom:'1px solid #334155',color:'#94a3b8'}}>{['#','Fecha','Hora','Duración','Materia','Tema','Dificultad','Resultado','Acierto','XP'].map(h=><th key={h} style={{padding:'6px 8px',textAlign:'left'}}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {sessions.map((s,i)=>{const p2=pct(s.correct,s.answered);const m=MATERIAS.find(m=>m.id===s.subject);return(
+                      <tr key={i} style={{borderBottom:'1px solid #1e293b',background:i%2===0?'transparent':'#0f172a22'}}>
+                        <td style={{padding:'7px 8px',color:'#64748b'}}>{sessions.length-i}</td>
+                        <td style={{padding:'7px 8px'}}>{s.date}</td>
+                        <td style={{padding:'7px 8px'}}>{s.time}</td>
+                        <td style={{padding:'7px 8px',color:'#94a3b8'}}>{fmtDur(s.durSecs||0)}</td>
+                        <td style={{padding:'7px 8px'}}>{m?.config?.icono||'📚'} {m?.config?.nombre||s.subject||'—'}</td>
+                        <td style={{padding:'7px 8px'}}>{allCatLabels[s.topic]||s.topic}</td>
+                        <td style={{padding:'7px 8px'}}>{DIF_LABELS[s.difficulty]||s.difficulty}</td>
+                        <td style={{padding:'7px 8px',textAlign:'center'}}><span style={{color:'#10b981'}}>{s.correct}✓</span>{' / '}<span style={{color:'#f87171'}}>{s.wrong}✗</span></td>
+                        <td style={{padding:'7px 8px',textAlign:'center',fontWeight:'bold',color:s.mode==='knight'?'#a78bfa':colorForPct(p2)}}>{s.mode==='knight'?`🏆${s.maxScore}`:`${p2}%`}</td>
+                        <td style={{padding:'7px 8px',textAlign:'center',color:'#fbbf24'}}>+{s.xp}</td>
+                      </tr>
+                    );})}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Pantalla de sesión expirada por inactividad ──
+  if (sessionTimedOut) {
+    return (
+      <div style={{position:'fixed',inset:0,background:'linear-gradient(135deg,#0f172a,#1a2a4a)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:9999,padding:20}}>
+        <div style={{background:'#1e293b',border:'1px solid #334155',borderRadius:20,padding:48,textAlign:'center',maxWidth:400,width:'100%',animation:'slideUp 0.4s ease-out'}}>
+          <div style={{fontSize:'4rem',marginBottom:16}}>⏰</div>
+          <h2 style={{fontSize:'1.6rem',fontWeight:'bold',marginBottom:12,color:'#f1f5f9'}}>Sesión cerrada</h2>
+          <p style={{color:'#94a3b8',marginBottom:8,lineHeight:1.6}}>Tu sesión se cerró automáticamente por <strong style={{color:'#f1f5f9'}}>5 minutos de inactividad</strong>.</p>
+          <p style={{color:'#64748b',marginBottom:32,fontSize:'0.9rem'}}>Tu progreso está guardado. ¡Hasta pronto!</p>
+          <button onClick={()=>{
+            setSessionTimedOut(false);
+            setCurrentUser(null); setAskLastUser(true);
+            setScreen('platform'); setActiveMateria(null);
+          }} style={{padding:'14px 36px',background:'linear-gradient(135deg,#3b82f6,#60a5fa)',border:'none',borderRadius:12,color:'white',fontWeight:'bold',fontSize:'1rem',cursor:'pointer'}}>
+            Volver al menú
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+</script>
+</body>
+</html>

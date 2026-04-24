@@ -1,0 +1,28 @@
+{
+  "name": "eduquest",
+  "version": "1.0.0",
+  "description": "Plataforma educativa multi-materia",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win --x64"
+  },
+  "build": {
+    "appId": "com.eduquest.app",
+    "productName": "EduQuest",
+    "asar": false,
+    "directories": { "output": "dist" },
+    "files": ["index.html","main.js","preload.js","panel.html","vendor/**/*","assets/**/*","materias/**/*"],
+    "win": { "target": "nsis", "icon": "assets/icon.ico" },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  }
+}

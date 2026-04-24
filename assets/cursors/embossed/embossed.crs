@@ -1,0 +1,18 @@
+﻿[Arrow]
+Path=Embossed.cur
+
+[Help]
+Path=Embossed Help.ani
+
+[AppStarting]
+Path=Embossed Wait.ani
+
+[Wait]
+Path=Embossed Busy.ani
+
+[UpArrow]
+Path=Embossed Alt.Select.cur
+
+[Hand]
+Path=Embossed Link Select.cur
+
